@@ -1,0 +1,614 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  Building2,
+  ClipboardList,
+  Plus,
+  Save,
+  Shield,
+  Sliders,
+  Truck,
+  Users,
+} from 'lucide-react';
+import { AppShell } from '../../components/AppShell';
+import { formatTimestamp, TeamAvailabilityLabel } from '../../components/StatusChips';
+import { useResQ } from '../../context/ResQContext';
+import {
+  FacilityStatus,
+  FacilityType,
+  TeamAvailability,
+  USER_ROLE_LABELS,
+  UserRole,
+} from '../../types/domain';
+
+export const AdminDashboardPage: React.FC = () => {
+  const {
+    userProfile,
+    userLat,
+    userLon,
+    isOnline,
+    allUsers,
+    rescueTeams,
+    facilities,
+    allIncidents,
+    auditLogs,
+    systemSettings,
+    offlineQueue,
+    updateAdminUserRbac,
+    upsertRescueTeam,
+    upsertFacility,
+    saveSystemSettingsConfig,
+    seedRegionalInfrastructure,
+  } = useResQ();
+
+  const [tab, setTab] = useState<'rbac' | 'resources' | 'config' | 'audit' | 'health'>('rbac');
+
+  // Config sliders & toggles
+  const [criticalT, setCriticalT] = useState(systemSettings.criticalThreshold);
+  const [highT, setHighT] = useState(systemSettings.highThreshold);
+  const [medT, setMedT] = useState(systemSettings.mediumThreshold);
+  const [geminiEnabled, setGeminiEnabled] = useState(systemSettings.geminiTriageEnabled);
+  const [autoDup, setAutoDup] = useState(systemSettings.autoDuplicateCheck);
+  const [maintMode, setMaintMode] = useState(systemSettings.maintenanceMode);
+
+  // Add Rescue Team form
+  const [teamName, setTeamName] = useState('');
+  const [teamChannel, setTeamChannel] = useState('TAC-01');
+  const [teamSkills, setTeamSkills] = useState('FLOOD, MEDICAL');
+  const [teamCount, setTeamCount] = useState(6);
+
+  // Add Facility form
+  const [facName, setFacName] = useState('');
+  const [facType, setFacType] = useState<FacilityType>(FacilityType.HOSPITAL);
+  const [facAddress, setFacAddress] = useState('');
+  const [facPhone, setFacPhone] = useState('+1-800-555-0100');
+  const [facCap, setFacCap] = useState(120);
+  const [facAvail, setFacAvail] = useState(40);
+
+  // Server health snapshot
+  const [healthInfo, setHealthInfo] = useState<{
+    status: string;
+    geminiConfigured: boolean;
+    projectId: string;
+    timestamp: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setCriticalT(systemSettings.criticalThreshold);
+    setHighT(systemSettings.highThreshold);
+    setMedT(systemSettings.mediumThreshold);
+    setGeminiEnabled(systemSettings.geminiTriageEnabled);
+    setAutoDup(systemSettings.autoDuplicateCheck);
+    setMaintMode(systemSettings.maintenanceMode);
+  }, [systemSettings]);
+
+  useEffect(() => {
+    if (tab !== 'health') return;
+    void fetch('/api/health')
+      .then((r) => r.json())
+      .then(setHealthInfo)
+      .catch(() => setHealthInfo(null));
+  }, [tab]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveSystemSettingsConfig({
+      ...systemSettings,
+      criticalThreshold: criticalT,
+      highThreshold: highT,
+      mediumThreshold: medT,
+      geminiTriageEnabled: geminiEnabled,
+      autoDuplicateCheck: autoDup,
+      maintenanceMode: maintMode,
+    });
+  };
+
+  const handleAddTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamName.trim() || !userProfile) return;
+    await upsertRescueTeam({
+      id: '',
+      teamName: teamName.trim(),
+      leaderUid: userProfile.userId,
+      capabilities: teamSkills
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+      memberCount: teamCount,
+      availabilityStatus: TeamAvailability.AVAILABLE,
+      latitude: userLat,
+      longitude: userLon,
+      contactChannel: teamChannel,
+      publicVisible: true,
+    });
+    setTeamName('');
+  };
+
+  const handleAddFacility = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!facName.trim() || !facAddress.trim()) return;
+    await upsertFacility({
+      id: '',
+      name: facName.trim(),
+      facilityType: facType,
+      address: facAddress.trim(),
+      latitude: userLat,
+      longitude: userLon,
+      contactNumber: facPhone,
+      totalCapacity: facCap,
+      availableUnits: facAvail,
+      emergencyCapabilities:
+        facType === FacilityType.HOSPITAL
+          ? ['TRAUMA', 'ICU', 'TRIAGE']
+          : ['FOOD_WATER', 'POWER_BACKUP'],
+      operationalStatus: FacilityStatus.OPEN,
+      publicVisible: true,
+    });
+    setFacName('');
+    setFacAddress('');
+  };
+
+  return (
+    <AppShell
+      title="Admin Governance & System Control"
+      subtitle="Manage RBAC roles, rescue infrastructure, AI priority thresholds, and immutable audit logs"
+    >
+      {/* Top Stats */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Registered Accounts</p>
+          <p className="font-display font-bold text-2xl text-[#0A223C] mt-1 tabular-nums">
+            {allUsers.length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Rescue Units / Facilities</p>
+          <p className="font-display font-bold text-2xl text-[#0A223C] mt-1 tabular-nums">
+            {rescueTeams.length} / {facilities.length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Total Database Incidents</p>
+          <p className="font-display font-bold text-2xl text-[#D92D20] mt-1 tabular-nums">
+            {allIncidents.length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Immutable Audit Logs</p>
+          <p className="font-display font-bold text-2xl text-[#067647] mt-1 tabular-nums">
+            {auditLogs.length}
+          </p>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 mb-6 border-b border-slate-200 pb-3">
+        {[
+          { id: 'rbac', label: 'Users & RBAC', icon: Users },
+          { id: 'resources', label: 'Teams & Facilities', icon: Truck },
+          { id: 'config', label: 'AI & Thresholds', icon: Sliders },
+          { id: 'audit', label: 'Audit Logs', icon: ClipboardList },
+          { id: 'health', label: 'System Reliability', icon: Activity },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id as typeof tab)}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                tab === item.id
+                  ? 'bg-[#0A223C] text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'rbac' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display font-bold text-base text-[#0A223C]">
+                Role-Based Access Control Directory
+              </h2>
+              <p className="text-xs text-slate-500">
+                Assign Citizen, Responder, Authority, or Admin roles. Every change is logged.
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-3">User</th>
+                  <th className="px-4 py-3">Email</th>
+                  <th className="px-4 py-3">Role</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {allUsers.map((u) => {
+                  const isSelf = u.userId === userProfile?.userId;
+                  return (
+                    <tr key={u.userId}>
+                      <td className="px-4 py-3 font-semibold text-[#0A223C]">{u.displayName}</td>
+                      <td className="px-4 py-3 text-slate-600">{u.email}</td>
+                      <td className="px-4 py-3">
+                        <select
+                          disabled={isSelf}
+                          value={u.role}
+                          onChange={(e) =>
+                            void updateAdminUserRbac(u.userId, e.target.value as UserRole, u.active)
+                          }
+                          className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-semibold disabled:opacity-60"
+                        >
+                          {Object.values(UserRole).map((r) => (
+                            <option key={r} value={r}>
+                              {USER_ROLE_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          disabled={isSelf}
+                          onClick={() => void updateAdminUserRbac(u.userId, u.role, !u.active)}
+                          className={`px-2.5 py-1 rounded text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                            u.active
+                              ? 'bg-[#ECFDF3] border-[#ABEFC6] text-[#067647]'
+                              : 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Suspended'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'resources' && (
+        <div className="space-y-6">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void seedRegionalInfrastructure()}
+              className="px-4 py-2 rounded-lg bg-[#0A223C] text-white text-xs font-semibold hover:bg-[#102E52] cursor-pointer"
+            >
+              Seed Sample Regional Teams & Facilities
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+              <h3 className="font-display font-bold text-base text-[#0A223C] flex items-center gap-2">
+                <Truck className="w-4 h-4 text-[#D92D20]" />
+                Rescue Teams ({rescueTeams.length})
+              </h3>
+              <form onSubmit={(e) => void handleAddTeam(e)} className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="Team Name *"
+                  className="col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="text"
+                  value={teamSkills}
+                  onChange={(e) => setTeamSkills(e.target.value)}
+                  placeholder="Capabilities (comma separated)"
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={teamChannel}
+                    onChange={(e) => setTeamChannel(e.target.value)}
+                    placeholder="Channel"
+                    className="w-1/2 px-2 py-2 rounded-lg border border-slate-300 text-xs"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={teamCount}
+                    onChange={(e) => setTeamCount(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-1/2 px-2 py-2 rounded-lg border border-slate-300 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#0A223C] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Register Rescue Team
+                </button>
+              </form>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {rescueTeams.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-[#0A223C]">{t.teamName}</p>
+                      <p className="text-[11px] text-slate-600">
+                        {t.memberCount} members · {t.capabilities.join(', ')}
+                      </p>
+                    </div>
+                    <TeamAvailabilityLabel status={t.availabilityStatus} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+              <h3 className="font-display font-bold text-base text-[#0A223C] flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#067647]" />
+                Hospitals & Shelters ({facilities.length})
+              </h3>
+              <form onSubmit={(e) => void handleAddFacility(e)} className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={facName}
+                  onChange={(e) => setFacName(e.target.value)}
+                  placeholder="Facility Name *"
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <select
+                  value={facType}
+                  onChange={(e) => setFacType(e.target.value as FacilityType)}
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                >
+                  <option value={FacilityType.HOSPITAL}>Hospital</option>
+                  <option value={FacilityType.SHELTER}>Shelter</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={facAddress}
+                  onChange={(e) => setFacAddress(e.target.value)}
+                  placeholder="Address *"
+                  className="col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={facCap}
+                  onChange={(e) => setFacCap(Math.max(1, Number(e.target.value) || 1))}
+                  placeholder="Capacity"
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={facAvail}
+                  onChange={(e) => setFacAvail(Math.max(0, Number(e.target.value) || 0))}
+                  placeholder="Available Units"
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="text"
+                  value={facPhone}
+                  onChange={(e) => setFacPhone(e.target.value)}
+                  placeholder="Phone"
+                  className="col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#0A223C] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Register Facility
+                </button>
+              </form>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {facilities.map((f) => (
+                  <div key={f.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-xs font-bold text-[#0A223C]">
+                      {f.name} ({f.facilityType})
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {f.availableUnits}/{f.totalCapacity} open · {f.address}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'config' && (
+        <form
+          onSubmit={(e) => void handleSaveSettings(e)}
+          className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-5"
+        >
+          <div>
+            <h2 className="font-display font-bold text-lg text-[#0A223C] flex items-center gap-2">
+              <Shield className="w-5 h-5 text-[#D92D20]" />
+              Emergency Priority Thresholds & AI Controls
+            </h2>
+            <p className="text-xs text-slate-600 mt-1">
+              Changes immediately affect incoming AI & deterministic priority classifications and
+              are recorded in Audit Logs.
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <div className="flex justify-between text-xs font-semibold mb-1">
+                <span>CRITICAL Threshold</span>
+                <span className="font-mono text-[#D92D20]">{criticalT}+</span>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={95}
+                value={criticalT}
+                onChange={(e) => setCriticalT(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-xs font-semibold mb-1">
+                <span>HIGH Threshold</span>
+                <span className="font-mono text-[#B54708]">{highT}+</span>
+              </div>
+              <input
+                type="range"
+                min={30}
+                max={75}
+                value={highT}
+                onChange={(e) => setHighT(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-xs font-semibold mb-1">
+                <span>MEDIUM Threshold</span>
+                <span className="font-mono text-[#1D4ED8]">{medT}+</span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={50}
+                value={medT}
+                onChange={(e) => setMedT(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-2 border-t border-slate-100 text-sm">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="font-medium text-slate-700">Enable Gemini AI Incident Triage</span>
+              <input
+                type="checkbox"
+                checked={geminiEnabled}
+                onChange={(e) => setGeminiEnabled(e.target.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="font-medium text-slate-700">
+                Automatic 5 km Duplicate Detection
+              </span>
+              <input
+                type="checkbox"
+                checked={autoDup}
+                onChange={(e) => setAutoDup(e.target.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="font-medium text-slate-700">Platform Maintenance Notice Mode</span>
+              <input
+                type="checkbox"
+                checked={maintMode}
+                onChange={(e) => setMaintMode(e.target.checked)}
+              />
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0A223C] text-white text-sm font-semibold hover:bg-[#102E52] cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            Save System Configuration
+          </button>
+        </form>
+      )}
+
+      {tab === 'audit' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-5 border-b border-slate-200">
+            <h2 className="font-display font-bold text-base text-[#0A223C]">
+              Immutable Operational Audit Trail ({auditLogs.length})
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-3">Timestamp</th>
+                  <th className="px-4 py-3">Actor</th>
+                  <th className="px-4 py-3">Action</th>
+                  <th className="px-4 py-3">Target</th>
+                  <th className="px-4 py-3">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-4 py-3 whitespace-nowrap text-slate-500">
+                      {formatTimestamp(log.createdAt)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="font-semibold text-[#0A223C]">{log.actorEmail}</span>{' '}
+                      <span className="text-slate-500">({log.actorRole})</span>
+                    </td>
+                    <td className="px-4 py-3 font-mono font-bold text-[#0A223C]">{log.action}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {log.targetType} / {log.targetId}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">{log.details}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'health' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-4">
+          <h2 className="font-display font-bold text-lg text-[#0A223C]">
+            Runtime & Offline Sync Diagnostics
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <p className="text-slate-500">Browser Connectivity</p>
+              <p className="font-bold text-sm text-[#0A223C] mt-1">
+                {isOnline ? 'Online (Firestore Live)' : 'Offline (IndexedDB Queue Active)'}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <p className="text-slate-500">Pending Local SOS Queue</p>
+              <p className="font-bold text-sm text-[#0A223C] mt-1 tabular-nums">
+                {offlineQueue.length} item(s)
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <p className="text-slate-500">Express AI Proxy Health</p>
+              <p className="font-bold text-sm text-[#0A223C] mt-1">
+                {healthInfo ? `${healthInfo.status.toUpperCase()} (${healthInfo.projectId})` : 'Checking...'}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <p className="text-slate-500">Server Gemini Integration</p>
+              <p className="font-bold text-sm text-[#0A223C] mt-1">
+                {healthInfo
+                  ? healthInfo.geminiConfigured
+                    ? 'Gemini Server Key Active'
+                    : 'Deterministic Fallback Active'
+                  : 'Checking...'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </AppShell>
+  );
+};

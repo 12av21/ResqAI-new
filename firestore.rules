@@ -506,5 +506,187 @@ service cloud.firestore {
                                ]);
       allow delete: if false;
     }
+
+    // 8. Citizen Private Family Safety Contacts
+    match /users/{userId}/safety_contacts/{contactId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(contactId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidId(contactId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['name', 'relation', 'phone', 'createdAt']) &&
+                       incoming().keys().hasOnly(['name', 'relation', 'phone', 'email', 'createdAt']) &&
+                       incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 80 &&
+                       incoming().relation is string && incoming().relation.size() >= 1 && incoming().relation.size() <= 40 &&
+                       incoming().phone is string && incoming().phone.size() >= 3 && incoming().phone.size() <= 30 &&
+                       (!('email' in incoming()) || incoming().email == null || (incoming().email is string && incoming().email.size() <= 120)) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(contactId) && request.auth.uid == userId;
+      allow update: if false;
+    }
+
+    // 9. Hazard Reports (Blocked roads, flood zones, safe zones)
+    match /hazard_reports/{hazardId} {
+      allow get: if isSignedIn() && isValidId(hazardId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       isValidId(hazardId) &&
+                       incoming().keys().hasAll([
+                         'reporterId', 'reporterName', 'hazardType', 'title', 'description',
+                         'locality', 'latitude', 'longitude', 'severity', 'verifiedByAuthority',
+                         'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'reporterName', 'hazardType', 'title', 'description',
+                         'locality', 'latitude', 'longitude', 'severity', 'verifiedByAuthority',
+                         'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().reporterName is string && incoming().reporterName.size() <= 80 &&
+                       incoming().hazardType in ['BLOCKED_ROAD', 'FLOOD_ZONE', 'DAMAGED_INFRASTRUCTURE', 'SAFE_ZONE'] &&
+                       incoming().title is string && incoming().title.size() >= 3 && incoming().title.size() <= 120 &&
+                       incoming().description is string && incoming().description.size() >= 3 && incoming().description.size() <= 600 &&
+                       incoming().locality is string && incoming().locality.size() >= 2 && incoming().locality.size() <= 120 &&
+                       incoming().latitude is number && incoming().latitude >= -90.0 && incoming().latitude <= 90.0 &&
+                       incoming().longitude is number && incoming().longitude >= -180.0 && incoming().longitude <= 180.0 &&
+                       incoming().severity in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] &&
+                       (incoming().verifiedByAuthority == false || isAuthority() || isAdmin()) &&
+                       incoming().active is bool &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(hazardId) &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+                         (isAuthority() || isAdmin()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verifiedByAuthority', 'active', 'severity', 'description', 'updatedAt']) ||
+                         (existing().reporterId == request.auth.uid &&
+                          incoming().verifiedByAuthority == existing().verifiedByAuthority &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'description', 'updatedAt']))
+                       );
+      allow delete: if isSignedIn() && isValidId(hazardId) && (isAuthority() || isAdmin());
+    }
+
+    // 10. Emergency Broadcasts (Authority/Admin issued, readable by all signed-in users)
+    match /emergency_broadcasts/{broadcastId} {
+      allow get: if isSignedIn() && isValidId(broadcastId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       isValidId(broadcastId) &&
+                       (isAuthority() || isAdmin()) &&
+                       incoming().keys().hasAll([
+                         'authorId', 'authorName', 'title', 'message', 'targetLocality',
+                         'severity', 'language', 'active', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'authorId', 'authorName', 'title', 'message', 'targetLocality',
+                         'severity', 'language', 'active', 'createdAt'
+                       ]) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().authorName is string && incoming().authorName.size() <= 80 &&
+                       incoming().title is string && incoming().title.size() >= 3 && incoming().title.size() <= 120 &&
+                       incoming().message is string && incoming().message.size() >= 5 && incoming().message.size() <= 1000 &&
+                       incoming().targetLocality is string && incoming().targetLocality.size() >= 2 && incoming().targetLocality.size() <= 120 &&
+                       incoming().severity in ['CRITICAL', 'WARNING', 'ADVISORY'] &&
+                       incoming().language is string && incoming().language.size() >= 2 && incoming().language.size() <= 30 &&
+                       incoming().active is bool &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(broadcastId) &&
+                       (isAuthority() || isAdmin()) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'message', 'severity']);
+      allow delete: if isSignedIn() && isValidId(broadcastId) && isAdmin();
+    }
+
+    // 11. Community Volunteer Network (strictly non-privileged; cannot self-verify)
+    match /volunteers/{volunteerId} {
+      allow get: if isSignedIn() && isValidId(volunteerId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       isValidId(volunteerId) &&
+                       volunteerId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'contactPhone', 'locality', 'latitude',
+                         'longitude', 'skills', 'availability', 'verifiedByAuthority',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'contactPhone', 'locality', 'latitude',
+                         'longitude', 'skills', 'availability', 'verifiedByAuthority',
+                         'assignedTask', 'lastCheckInNote', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+                       incoming().contactPhone is string && incoming().contactPhone.size() >= 3 && incoming().contactPhone.size() <= 30 &&
+                       incoming().locality is string && incoming().locality.size() >= 2 && incoming().locality.size() <= 120 &&
+                       incoming().latitude is number && incoming().latitude >= -90.0 && incoming().latitude <= 90.0 &&
+                       incoming().longitude is number && incoming().longitude >= -180.0 && incoming().longitude <= 180.0 &&
+                       incoming().skills is list && incoming().skills.size() <= 12 &&
+                       (incoming().skills.size() == 0 || (incoming().skills[0] is string && incoming().skills[0].size() <= 60)) &&
+                       incoming().availability in ['AVAILABLE', 'BUSY', 'OFFLINE'] &&
+                       incoming().verifiedByAuthority == false &&
+                       (!('lastCheckInNote' in incoming()) || incoming().lastCheckInNote == null || (incoming().lastCheckInNote is string && incoming().lastCheckInNote.size() <= 200)) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(volunteerId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+                         ((isAuthority() || isAdmin()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['verifiedByAuthority', 'assignedTask', 'updatedAt'])) ||
+                         (request.auth.uid == volunteerId &&
+                          incoming().verifiedByAuthority == existing().verifiedByAuthority &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'displayName', 'contactPhone', 'locality', 'latitude', 'longitude',
+                            'skills', 'availability', 'lastCheckInNote', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && isValidId(volunteerId) && (isAdmin() || request.auth.uid == volunteerId);
+    }
+
+    // 12. Supply & Equipment Requests
+    match /supply_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().keys().hasAll([
+                         'requesterId', 'requesterName', 'requesterRole', 'resourceType',
+                         'itemName', 'quantity', 'unit', 'locality', 'urgency', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'requesterId', 'requesterName', 'requesterRole', 'resourceType',
+                         'itemName', 'quantity', 'unit', 'locality', 'urgency', 'status',
+                         'notes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().requesterId == request.auth.uid &&
+                       incoming().requesterName is string && incoming().requesterName.size() <= 80 &&
+                       incoming().requesterRole in ['CITIZEN', 'RESPONDER', 'AUTHORITY', 'ADMIN'] &&
+                       incoming().resourceType in ['FOOD_WATER', 'MEDICAL_EQUIPMENT', 'RESCUE_EQUIPMENT', 'AMBULANCE_VEHICLE', 'FUEL_POWER'] &&
+                       incoming().itemName is string && incoming().itemName.size() >= 2 && incoming().itemName.size() <= 120 &&
+                       incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 100000 &&
+                       incoming().unit is string && incoming().unit.size() >= 1 && incoming().unit.size() <= 30 &&
+                       incoming().locality is string && incoming().locality.size() >= 2 && incoming().locality.size() <= 120 &&
+                       incoming().urgency in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] &&
+                       incoming().status == 'REQUESTED' &&
+                       (!('notes' in incoming()) || incoming().notes == null || (incoming().notes is string && incoming().notes.size() <= 400)) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       (isAuthority() || isAdmin()) &&
+                       incoming().requesterId == existing().requesterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status in ['REQUESTED', 'APPROVED', 'DISPATCHED', 'DELIVERED'] &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isSignedIn() && isValidId(requestId) && isAdmin();
+    }
   }
 }

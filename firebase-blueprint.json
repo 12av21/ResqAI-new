@@ -16,6 +16,19 @@
       },
       "required": ["userId", "displayName", "email", "role", "active", "createdAt", "updatedAt"]
     },
+    "SafetyContact": {
+      "title": "SafetyContact",
+      "description": "Citizen family emergency contact for safety check-ins and SOS alerts",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "relation": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "relation", "phone", "createdAt"]
+    },
     "Incident": {
       "title": "Incident",
       "description": "Emergency SOS report with AI intelligence, priority scoring, and rescue dispatch metadata",
@@ -58,8 +71,8 @@
         "authorizedUids": { "type": "array" },
         "idempotencyKey": { "type": "string" },
         "rescueReport": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "reporterName", "contactInfo", "title", "category", "description", "severityInfo", "affectedPeople", "locality", "address", "latitude", "longitude", "priorityLevel", "priorityScore", "aiSummary", "aiUrgencyIndicators", "aiConfidence", "aiRecommendationReason", "aiSource", "status", "verifiedByAuthority", "authorizedUids", "idempotencyKey", "createdAt", "updatedAt"]
     },
@@ -76,7 +89,7 @@
         "authorRole": { "type": "string" },
         "message": { "type": "string" },
         "statusSnapshot": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["incidentId", "reporterId", "authorizedUids", "authorId", "authorName", "authorRole", "message", "statusSnapshot", "createdAt"]
     },
@@ -146,6 +159,86 @@
       },
       "required": ["reporterId", "fullName", "age", "gender", "physicalDescription", "lastKnownLocation", "latitude", "longitude", "status", "publicVisible", "createdAt", "updatedAt"]
     },
+    "HazardReport": {
+      "title": "HazardReport",
+      "description": "Blocked roads, flood zones, damaged infrastructure, and designated safe zones",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "hazardType": { "type": "string", "enum": ["BLOCKED_ROAD", "FLOOD_ZONE", "DAMAGED_INFRASTRUCTURE", "SAFE_ZONE"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "locality": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "verifiedByAuthority": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterName", "hazardType", "title", "description", "locality", "latitude", "longitude", "severity", "verifiedByAuthority", "active", "createdAt", "updatedAt"]
+    },
+    "EmergencyBroadcast": {
+      "title": "EmergencyBroadcast",
+      "description": "Official authority broadcast alert targeted by region and language",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "targetLocality": { "type": "string" },
+        "severity": { "type": "string", "enum": ["CRITICAL", "WARNING", "ADVISORY"] },
+        "language": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "title", "message", "targetLocality", "severity", "language", "active", "createdAt"]
+    },
+    "VolunteerProfile": {
+      "title": "VolunteerProfile",
+      "description": "Community volunteer skills, availability, safety check-in, and authority verification",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "locality": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "skills": { "type": "array" },
+        "availability": { "type": "string", "enum": ["AVAILABLE", "BUSY", "OFFLINE"] },
+        "verifiedByAuthority": { "type": "boolean" },
+        "assignedTask": { "type": "string" },
+        "lastCheckInNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "contactPhone", "locality", "latitude", "longitude", "skills", "availability", "verifiedByAuthority", "createdAt", "updatedAt"]
+    },
+    "SupplyRequest": {
+      "title": "SupplyRequest",
+      "description": "Emergency resource, equipment, ambulance, and food/water allocation requests",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "requesterRole": { "type": "string" },
+        "resourceType": { "type": "string", "enum": ["FOOD_WATER", "MEDICAL_EQUIPMENT", "RESCUE_EQUIPMENT", "AMBULANCE_VEHICLE", "FUEL_POWER"] },
+        "itemName": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "unit": { "type": "string" },
+        "locality": { "type": "string" },
+        "urgency": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["REQUESTED", "APPROVED", "DISPATCHED", "DELIVERED"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "requesterName", "requesterRole", "resourceType", "itemName", "quantity", "unit", "locality", "urgency", "status", "createdAt", "updatedAt"]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Immutable operational and administrative audit log entry",
@@ -184,6 +277,10 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User accounts and role assignments"
     },
+    "/users/{userId}/safety_contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/SafetyContact" },
+      "description": "Citizen private family safety contacts"
+    },
     "/incidents/{incidentId}": {
       "schema": { "$ref": "#/entities/Incident" },
       "description": "Disaster SOS incidents and AI triage records"
@@ -203,6 +300,22 @@
     "/missing_persons/{personId}": {
       "schema": { "$ref": "#/entities/MissingPerson" },
       "description": "Missing person reports and verification workflow"
+    },
+    "/hazard_reports/{hazardId}": {
+      "schema": { "$ref": "#/entities/HazardReport" },
+      "description": "Blocked roads, flood zones, damaged infrastructure, and safe zones"
+    },
+    "/emergency_broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/EmergencyBroadcast" },
+      "description": "Regional emergency broadcast alerts"
+    },
+    "/volunteers/{volunteerId}": {
+      "schema": { "$ref": "#/entities/VolunteerProfile" },
+      "description": "Community volunteer profiles and task assignments"
+    },
+    "/supply_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/SupplyRequest" },
+      "description": "Equipment, medical, ambulance, and supply distribution requests"
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

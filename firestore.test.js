@@ -1,10 +1,11 @@
-const {
+import {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
-} = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
+} from "@firebase/rules-unit-testing";
+import { test, before, after, beforeEach } from "node:test";
+import fs from "node:fs";
+import process from "node:process";
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
