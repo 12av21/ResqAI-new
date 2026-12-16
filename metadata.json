@@ -1,0 +1,6 @@
+{
+  "name": "ResQAI",
+  "description": "AI-powered resilient disaster response Android app for offline-capable SOS reporting, Gemini incident intelligence, live geospatial mapping, rescue dispatch, facility management, and missing-person verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

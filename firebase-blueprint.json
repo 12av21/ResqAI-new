@@ -1,0 +1,216 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC role record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "phone": { "type": "string" },
+        "role": { "type": "string", "enum": ["CITIZEN", "RESPONDER", "AUTHORITY", "ADMIN"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Incident": {
+      "title": "Incident",
+      "description": "Emergency SOS report with AI intelligence, priority scoring, and rescue dispatch metadata",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "contactInfo": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["FLOOD", "EARTHQUAKE", "LANDSLIDE", "CYCLONE", "FIRE", "BUILDING_COLLAPSE", "INDUSTRIAL", "OTHER"] },
+        "description": { "type": "string" },
+        "severityInfo": { "type": "string" },
+        "affectedPeople": { "type": "integer" },
+        "locality": { "type": "string" },
+        "address": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "evidenceBase64": { "type": "string" },
+        "evidenceLabel": { "type": "string" },
+        "priorityLevel": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "priorityScore": { "type": "integer" },
+        "aiSummary": { "type": "string" },
+        "aiUrgencyIndicators": { "type": "array" },
+        "aiConfidence": { "type": "number" },
+        "aiRecommendedHospitalId": { "type": "string" },
+        "aiRecommendedShelterId": { "type": "string" },
+        "aiRecommendedTeamId": { "type": "string" },
+        "aiRecommendationReason": { "type": "string" },
+        "aiSource": { "type": "string", "enum": ["GEMINI", "FALLBACK_RULES"] },
+        "possibleDuplicateOfId": { "type": "string" },
+        "duplicateSimilarityNote": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUBMITTED", "VERIFIED", "DISPATCHED", "EN_ROUTE", "RESCUE_IN_PROGRESS", "RESOLVED", "MERGED_DUPLICATE", "REJECTED"] },
+        "verifiedByAuthority": { "type": "boolean" },
+        "overrideReason": { "type": "string" },
+        "assignedTeamId": { "type": "string" },
+        "assignedTeamName": { "type": "string" },
+        "assignedResponderId": { "type": "string" },
+        "recommendedHospitalId": { "type": "string" },
+        "recommendedShelterId": { "type": "string" },
+        "authorizedUids": { "type": "array" },
+        "idempotencyKey": { "type": "string" },
+        "rescueReport": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }
+      },
+      "required": ["reporterId", "reporterName", "contactInfo", "title", "category", "description", "severityInfo", "affectedPeople", "locality", "address", "latitude", "longitude", "priorityLevel", "priorityScore", "aiSummary", "aiUrgencyIndicators", "aiConfidence", "aiRecommendationReason", "aiSource", "status", "verifiedByAuthority", "authorizedUids", "idempotencyKey", "createdAt", "updatedAt"]
+    },
+    "IncidentUpdate": {
+      "title": "IncidentUpdate",
+      "description": "Timeline update and dispatch log entry for an incident",
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string" },
+        "reporterId": { "type": "string" },
+        "authorizedUids": { "type": "array" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "message": { "type": "string" },
+        "statusSnapshot": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }
+      },
+      "required": ["incidentId", "reporterId", "authorizedUids", "authorId", "authorName", "authorRole", "message", "statusSnapshot", "createdAt"]
+    },
+    "RescueTeam": {
+      "title": "RescueTeam",
+      "description": "Emergency response team profile, capabilities, GPS position, and dispatch state",
+      "type": "object",
+      "properties": {
+        "teamName": { "type": "string" },
+        "leaderUid": { "type": "string" },
+        "capabilities": { "type": "array" },
+        "memberCount": { "type": "integer" },
+        "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "DEPLOYED", "OFF_DUTY"] },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "currentIncidentId": { "type": "string" },
+        "contactChannel": { "type": "string" },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamName", "leaderUid", "capabilities", "memberCount", "availabilityStatus", "latitude", "longitude", "contactChannel", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "Facility": {
+      "title": "Facility",
+      "description": "Hospital or emergency shelter capacity, location, and availability",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "facilityType": { "type": "string", "enum": ["HOSPITAL", "SHELTER"] },
+        "address": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "contactNumber": { "type": "string" },
+        "totalCapacity": { "type": "integer" },
+        "availableUnits": { "type": "integer" },
+        "emergencyCapabilities": { "type": "array" },
+        "operationalStatus": { "type": "string", "enum": ["OPEN", "LIMITED", "FULL", "CLOSED"] },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "facilityType", "address", "latitude", "longitude", "contactNumber", "totalCapacity", "availableUnits", "emergencyCapabilities", "operationalStatus", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "MissingPerson": {
+      "title": "MissingPerson",
+      "description": "Missing person case with photo, AI similarity candidate analysis, and human verification",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "age": { "type": "integer" },
+        "gender": { "type": "string" },
+        "physicalDescription": { "type": "string" },
+        "lastKnownLocation": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "photoBase64": { "type": "string" },
+        "status": { "type": "string", "enum": ["MISSING", "CANDIDATE_FOUND", "VERIFIED_FOUND"] },
+        "aiCandidateSummary": { "type": "string" },
+        "aiSimilarityScore": { "type": "number" },
+        "verificationNote": { "type": "string" },
+        "verifiedByUid": { "type": "string" },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "fullName", "age", "gender", "physicalDescription", "lastKnownLocation", "latitude", "longitude", "status", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational and administrative audit log entry",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorEmail", "actorRole", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Configurable AI priority thresholds and platform controls",
+      "type": "object",
+      "properties": {
+        "criticalThreshold": { "type": "integer" },
+        "highThreshold": { "type": "integer" },
+        "mediumThreshold": { "type": "integer" },
+        "autoDuplicateCheck": { "type": "boolean" },
+        "geminiTriageEnabled": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["criticalThreshold", "highThreshold", "mediumThreshold", "autoDuplicateCheck", "geminiTriageEnabled", "maintenanceMode", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User accounts and role assignments"
+    },
+    "/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/Incident" },
+      "description": "Disaster SOS incidents and AI triage records"
+    },
+    "/incidents/{incidentId}/updates/{updateId}": {
+      "schema": { "$ref": "#/entities/IncidentUpdate" },
+      "description": "Timeline status updates and dispatch logs"
+    },
+    "/rescue_teams/{teamId}": {
+      "schema": { "$ref": "#/entities/RescueTeam" },
+      "description": "Rescue team availability, capabilities, and GPS telemetry"
+    },
+    "/facilities/{facilityId}": {
+      "schema": { "$ref": "#/entities/Facility" },
+      "description": "Hospitals and emergency shelters"
+    },
+    "/missing_persons/{personId}": {
+      "schema": { "$ref": "#/entities/MissingPerson" },
+      "description": "Missing person reports and verification workflow"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative and authority audit log"
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Platform priority scoring thresholds and system configuration"
+    }
+  }
+}

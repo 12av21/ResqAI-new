@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">ResQAI</string>
+    <string name="app_subtitle">AI-Powered Resilient Disaster Response</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sos_emergency_title">Emergency SOS Report</string>
+    <string name="offline_queue_banner">Offline Mode — SOS queued locally for automatic sync</string>
+    <string name="online_status_label">Live Sync Active</string>
+    <string name="offline_status_label">Offline Resilient Mode</string>
+    <string name="ai_triage_label">Gemini AI Incident Intelligence</string>
+    <string name="ai_fallback_label">Rule-Based Deterministic Triage</string>
+    <string name="missing_person_verify_disclaimer">AI similarity score assists triage only. Human authority verification is required to confirm a match.</string>
+</resources>

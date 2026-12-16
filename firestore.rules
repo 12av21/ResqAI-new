@@ -1,0 +1,510 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'adarshverma7376@gmail.com';
+    }
+
+    function hasRole(allowedRoles) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || hasRole(['ADMIN']);
+    }
+
+    function isAuthority() {
+      return isBootstrappedAdmin() || hasRole(['ADMIN', 'AUTHORITY']);
+    }
+
+    function isResponder() {
+      return isBootstrappedAdmin() || hasRole(['ADMIN', 'RESPONDER']);
+    }
+
+    // --- VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+             data.role in ['CITIZEN', 'RESPONDER', 'AUTHORITY', 'ADMIN'] &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIncident(data) {
+      return data.reporterId is string && data.reporterId.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() <= 80 &&
+             data.contactInfo is string && data.contactInfo.size() >= 3 && data.contactInfo.size() <= 120 &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+             data.category in ['FLOOD', 'EARTHQUAKE', 'LANDSLIDE', 'CYCLONE', 'FIRE', 'BUILDING_COLLAPSE', 'INDUSTRIAL', 'OTHER'] &&
+             data.description is string && data.description.size() >= 5 && data.description.size() <= 2000 &&
+             data.severityInfo is string && data.severityInfo.size() >= 1 && data.severityInfo.size() <= 200 &&
+             data.affectedPeople is int && data.affectedPeople >= 0 && data.affectedPeople <= 1000000 &&
+             data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 120 &&
+             data.address is string && data.address.size() >= 2 && data.address.size() <= 250 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             (!('evidenceBase64' in data) || (data.evidenceBase64 is string && data.evidenceBase64.size() <= 300000)) &&
+             (!('evidenceLabel' in data) || (data.evidenceLabel is string && data.evidenceLabel.size() <= 140)) &&
+             data.priorityLevel in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] &&
+             data.priorityScore is int && data.priorityScore >= 0 && data.priorityScore <= 100 &&
+             data.aiSummary is string && data.aiSummary.size() <= 1000 &&
+             data.aiUrgencyIndicators is list && data.aiUrgencyIndicators.size() <= 10 &&
+             data.aiConfidence is number && data.aiConfidence >= 0.0 && data.aiConfidence <= 1.0 &&
+             (!('aiRecommendedHospitalId' in data) || (data.aiRecommendedHospitalId is string && data.aiRecommendedHospitalId.size() <= 128)) &&
+             (!('aiRecommendedShelterId' in data) || (data.aiRecommendedShelterId is string && data.aiRecommendedShelterId.size() <= 128)) &&
+             (!('aiRecommendedTeamId' in data) || (data.aiRecommendedTeamId is string && data.aiRecommendedTeamId.size() <= 128)) &&
+             data.aiRecommendationReason is string && data.aiRecommendationReason.size() <= 1000 &&
+             data.aiSource in ['GEMINI', 'FALLBACK_RULES'] &&
+             (!('possibleDuplicateOfId' in data) || (data.possibleDuplicateOfId is string && data.possibleDuplicateOfId.size() <= 128)) &&
+             (!('duplicateSimilarityNote' in data) || (data.duplicateSimilarityNote is string && data.duplicateSimilarityNote.size() <= 500)) &&
+             data.status in ['SUBMITTED', 'VERIFIED', 'DISPATCHED', 'EN_ROUTE', 'RESCUE_IN_PROGRESS', 'RESOLVED', 'MERGED_DUPLICATE', 'REJECTED'] &&
+             data.verifiedByAuthority is bool &&
+             (!('overrideReason' in data) || (data.overrideReason is string && data.overrideReason.size() <= 500)) &&
+             (!('assignedTeamId' in data) || (data.assignedTeamId is string && data.assignedTeamId.size() <= 128)) &&
+             (!('assignedTeamName' in data) || (data.assignedTeamName is string && data.assignedTeamName.size() <= 100)) &&
+             (!('assignedResponderId' in data) || (data.assignedResponderId is string && data.assignedResponderId.size() <= 128)) &&
+             (!('recommendedHospitalId' in data) || (data.recommendedHospitalId is string && data.recommendedHospitalId.size() <= 128)) &&
+             (!('recommendedShelterId' in data) || (data.recommendedShelterId is string && data.recommendedShelterId.size() <= 128)) &&
+             data.authorizedUids is list && data.authorizedUids.size() >= 1 && data.authorizedUids.size() <= 10 &&
+             data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+             (!('rescueReport' in data) || (data.rescueReport is string && data.rescueReport.size() <= 1000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIncidentUpdate(data) {
+      return data.incidentId is string && data.incidentId.size() >= 1 && data.incidentId.size() <= 128 &&
+             data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.authorizedUids is list && data.authorizedUids.size() >= 1 && data.authorizedUids.size() <= 10 &&
+             (data.authorizedUids[0] is string && data.authorizedUids[0].size() <= 128) &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.authorRole in ['CITIZEN', 'RESPONDER', 'AUTHORITY', 'ADMIN'] &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+             data.statusSnapshot is string && data.statusSnapshot.size() >= 1 && data.statusSnapshot.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidRescueTeam(data) {
+      return data.teamName is string && data.teamName.size() >= 2 && data.teamName.size() <= 80 &&
+             data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128 &&
+             data.capabilities is list && data.capabilities.size() <= 10 &&
+             (data.capabilities.size() == 0 || (data.capabilities[0] is string && data.capabilities[0].size() <= 60)) &&
+             data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 200 &&
+             data.availabilityStatus in ['AVAILABLE', 'DEPLOYED', 'OFF_DUTY'] &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             (!('currentIncidentId' in data) || data.currentIncidentId == null || (data.currentIncidentId is string && data.currentIncidentId.size() <= 128)) &&
+             data.contactChannel is string && data.contactChannel.size() >= 2 && data.contactChannel.size() <= 80 &&
+             data.publicVisible is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFacility(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.facilityType in ['HOSPITAL', 'SHELTER'] &&
+             data.address is string && data.address.size() >= 2 && data.address.size() <= 250 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.contactNumber is string && data.contactNumber.size() >= 3 && data.contactNumber.size() <= 40 &&
+             data.totalCapacity is int && data.totalCapacity >= 1 && data.totalCapacity <= 100000 &&
+             data.availableUnits is int && data.availableUnits >= 0 && data.availableUnits <= 100000 &&
+             data.emergencyCapabilities is list && data.emergencyCapabilities.size() <= 10 &&
+             (data.emergencyCapabilities.size() == 0 || (data.emergencyCapabilities[0] is string && data.emergencyCapabilities[0].size() <= 60)) &&
+             data.operationalStatus in ['OPEN', 'LIMITED', 'FULL', 'CLOSED'] &&
+             data.publicVisible is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMissingPerson(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+             data.age is int && data.age >= 0 && data.age <= 130 &&
+             data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 30 &&
+             data.physicalDescription is string && data.physicalDescription.size() >= 5 && data.physicalDescription.size() <= 1000 &&
+             data.lastKnownLocation is string && data.lastKnownLocation.size() >= 2 && data.lastKnownLocation.size() <= 200 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 300000)) &&
+             data.status in ['MISSING', 'CANDIDATE_FOUND', 'VERIFIED_FOUND'] &&
+             (!('aiCandidateSummary' in data) || data.aiCandidateSummary == null || (data.aiCandidateSummary is string && data.aiCandidateSummary.size() <= 1000)) &&
+             (!('aiSimilarityScore' in data) || data.aiSimilarityScore == null || (data.aiSimilarityScore is number && data.aiSimilarityScore >= 0.0 && data.aiSimilarityScore <= 1.0)) &&
+             (!('verificationNote' in data) || data.verificationNote == null || (data.verificationNote is string && data.verificationNote.size() <= 500)) &&
+             (!('verifiedByUid' in data) || data.verifiedByUid == null || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128)) &&
+             data.publicVisible is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+             data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120 &&
+             data.actorRole in ['CITIZEN', 'RESPONDER', 'AUTHORITY', 'ADMIN'] &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 120 &&
+             data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.criticalThreshold is int && data.criticalThreshold >= 50 && data.criticalThreshold <= 95 &&
+             data.highThreshold is int && data.highThreshold >= 30 && data.highThreshold <= 75 &&
+             data.mediumThreshold is int && data.mediumThreshold >= 10 && data.mediumThreshold <= 50 &&
+             data.autoDuplicateCheck is bool &&
+             data.geminiTriageEnabled is bool &&
+             data.maintenanceMode is bool &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- COLLECTIONS ---
+
+    // 1. Users (PII isolated to owner, Authority, or Admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin() || isAuthority());
+      allow list: if isSignedIn() && (isAdmin() || isAuthority());
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'role', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().active == true &&
+                       (incoming().role == 'CITIZEN' || isBootstrappedAdmin());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'active', 'updatedAt'])) ||
+                         (request.auth.uid == userId &&
+                          incoming().role == existing().role &&
+                          incoming().active == existing().active &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // 2. Incidents
+    match /incidents/{incidentId} {
+      allow get: if isSignedIn() && isValidId(incidentId) && (
+        existing().reporterId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids ||
+        isAuthority() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.reporterId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids ||
+        isAuthority() ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(incidentId) &&
+                       isValidIncident(incoming()) &&
+                       incoming().reporterId == request.auth.uid &&
+                       request.auth.uid in incoming().authorizedUids &&
+                       incoming().status == 'SUBMITTED' &&
+                       incoming().verifiedByAuthority == false &&
+                       incoming().keys().hasAll([
+                         'reporterId', 'reporterName', 'contactInfo', 'title', 'category',
+                         'description', 'severityInfo', 'affectedPeople', 'locality', 'address',
+                         'latitude', 'longitude', 'priorityLevel', 'priorityScore', 'aiSummary',
+                         'aiUrgencyIndicators', 'aiConfidence', 'aiRecommendationReason', 'aiSource',
+                         'status', 'verifiedByAuthority', 'authorizedUids', 'idempotencyKey',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'reporterName', 'contactInfo', 'title', 'category',
+                         'description', 'severityInfo', 'affectedPeople', 'locality', 'address',
+                         'latitude', 'longitude', 'evidenceBase64', 'evidenceLabel',
+                         'priorityLevel', 'priorityScore', 'aiSummary', 'aiUrgencyIndicators',
+                         'aiConfidence', 'aiRecommendedHospitalId', 'aiRecommendedShelterId',
+                         'aiRecommendedTeamId', 'aiRecommendationReason', 'aiSource',
+                         'possibleDuplicateOfId', 'duplicateSimilarityNote', 'status',
+                         'verifiedByAuthority', 'overrideReason', 'assignedTeamId',
+                         'assignedTeamName', 'assignedResponderId', 'recommendedHospitalId',
+                         'recommendedShelterId', 'authorizedUids', 'idempotencyKey',
+                         'rescueReport', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(incidentId) &&
+                       isValidIncident(incoming()) &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().idempotencyKey == existing().idempotencyKey &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         (hasRole(['AUTHORITY']) &&
+                          !(existing().status in ['RESOLVED', 'MERGED_DUPLICATE', 'REJECTED']) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'verifiedByAuthority', 'priorityLevel', 'priorityScore',
+                            'overrideReason', 'assignedTeamId', 'assignedTeamName',
+                            'assignedResponderId', 'authorizedUids', 'recommendedHospitalId',
+                            'recommendedShelterId', 'possibleDuplicateOfId',
+                            'duplicateSimilarityNote', 'updatedAt'
+                          ])) ||
+                         (hasRole(['RESPONDER']) &&
+                          request.auth.uid in existing().authorizedUids &&
+                          existing().status in ['DISPATCHED', 'EN_ROUTE', 'RESCUE_IN_PROGRESS'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rescueReport', 'updatedAt'])) ||
+                         (existing().reporterId == request.auth.uid &&
+                          existing().status == 'SUBMITTED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['description', 'affectedPeople', 'severityInfo', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(incidentId) && isAdmin();
+
+      // Incident Timeline Updates (denormalized authorizedUids for zero-get list queries)
+      match /updates/{updateId} {
+        allow get: if isSignedIn() && isValidId(incidentId) && isValidId(updateId) && (
+          existing().reporterId == request.auth.uid ||
+          request.auth.uid in existing().authorizedUids ||
+          isAuthority() ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          resource.data.reporterId == request.auth.uid ||
+          request.auth.uid in resource.data.authorizedUids ||
+          isAuthority() ||
+          isAdmin()
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(incidentId) &&
+                         isValidId(updateId) &&
+                         isValidIncidentUpdate(incoming()) &&
+                         incoming().incidentId == incidentId &&
+                         incoming().authorId == request.auth.uid &&
+                         exists(/databases/$(database)/documents/incidents/$(incidentId)) &&
+                         incoming().keys().hasAll([
+                           'incidentId', 'reporterId', 'authorizedUids', 'authorId',
+                           'authorName', 'authorRole', 'message', 'statusSnapshot', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'incidentId', 'reporterId', 'authorizedUids', 'authorId',
+                           'authorName', 'authorRole', 'message', 'statusSnapshot', 'createdAt'
+                         ]) &&
+                         (incoming().reporterId == request.auth.uid ||
+                          request.auth.uid in incoming().authorizedUids ||
+                          isAuthority() ||
+                          isResponder() ||
+                          isAdmin());
+        allow update, delete: if false;
+      }
+    }
+
+    // 3. Rescue Teams
+    match /rescue_teams/{teamId} {
+      allow get: if isSignedIn() && isValidId(teamId) && (
+        existing().publicVisible == true || existing().leaderUid == request.auth.uid || isResponder() || isAuthority() || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.publicVisible == true || resource.data.leaderUid == request.auth.uid || isResponder() || isAuthority() || isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(teamId) &&
+                       isValidRescueTeam(incoming()) &&
+                       (isAdmin() || isAuthority()) &&
+                       incoming().keys().hasAll([
+                         'teamName', 'leaderUid', 'capabilities', 'memberCount',
+                         'availabilityStatus', 'latitude', 'longitude', 'contactChannel',
+                         'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'teamName', 'leaderUid', 'capabilities', 'memberCount',
+                         'availabilityStatus', 'latitude', 'longitude', 'currentIncidentId',
+                         'contactChannel', 'publicVisible', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(teamId) &&
+                       isValidRescueTeam(incoming()) &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         (isAuthority() && incoming().diff(existing()).affectedKeys().hasOnly([
+                           'teamName', 'leaderUid', 'capabilities', 'memberCount',
+                           'availabilityStatus', 'latitude', 'longitude', 'currentIncidentId',
+                           'contactChannel', 'publicVisible', 'updatedAt'
+                         ])) ||
+                         (isResponder() &&
+                          existing().leaderUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'availabilityStatus', 'latitude', 'longitude', 'currentIncidentId', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(teamId) && isAdmin();
+    }
+
+    // 4. Facilities (Hospitals & Shelters)
+    match /facilities/{facilityId} {
+      allow get: if isSignedIn() && isValidId(facilityId) && (
+        existing().publicVisible == true || isAuthority() || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.publicVisible == true || isAuthority() || isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(facilityId) &&
+                       isValidFacility(incoming()) &&
+                       (isAdmin() || isAuthority()) &&
+                       incoming().keys().hasAll([
+                         'name', 'facilityType', 'address', 'latitude', 'longitude',
+                         'contactNumber', 'totalCapacity', 'availableUnits',
+                         'emergencyCapabilities', 'operationalStatus', 'publicVisible',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'name', 'facilityType', 'address', 'latitude', 'longitude',
+                         'contactNumber', 'totalCapacity', 'availableUnits',
+                         'emergencyCapabilities', 'operationalStatus', 'publicVisible',
+                         'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(facilityId) &&
+                       isValidFacility(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       (isAdmin() || isAuthority()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'facilityType', 'address', 'latitude', 'longitude',
+                         'contactNumber', 'totalCapacity', 'availableUnits',
+                         'emergencyCapabilities', 'operationalStatus', 'publicVisible', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(facilityId) && isAdmin();
+    }
+
+    // 5. Missing Persons
+    match /missing_persons/{personId} {
+      allow get: if isSignedIn() && isValidId(personId) && (
+        existing().publicVisible == true || existing().reporterId == request.auth.uid || isAuthority() || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.publicVisible == true || resource.data.reporterId == request.auth.uid || isAuthority() || isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(personId) &&
+                       isValidMissingPerson(incoming()) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'MISSING' &&
+                       incoming().keys().hasAll([
+                         'reporterId', 'fullName', 'age', 'gender', 'physicalDescription',
+                         'lastKnownLocation', 'latitude', 'longitude', 'status',
+                         'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'fullName', 'age', 'gender', 'physicalDescription',
+                         'lastKnownLocation', 'latitude', 'longitude', 'photoBase64',
+                         'status', 'aiCandidateSummary', 'aiSimilarityScore',
+                         'verificationNote', 'verifiedByUid', 'publicVisible',
+                         'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(personId) &&
+                       isValidMissingPerson(incoming()) &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         (isAuthority() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'aiCandidateSummary', 'aiSimilarityScore',
+                            'verificationNote', 'verifiedByUid', 'updatedAt'
+                          ])) ||
+                         (existing().reporterId == request.auth.uid &&
+                          existing().status != 'VERIFIED_FOUND' &&
+                          incoming().status in ['MISSING', 'CANDIDATE_FOUND'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'physicalDescription', 'lastKnownLocation', 'photoBase64',
+                            'aiCandidateSummary', 'aiSimilarityScore', 'status', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(personId) && isAdmin();
+    }
+
+    // 6. Audit Logs (append-only for authenticated actors, readable by Admin only)
+    match /audit_logs/{logId} {
+      allow get, list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       isValidAuditLog(incoming()) &&
+                       incoming().actorId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'actorId', 'actorEmail', 'actorRole', 'action',
+                         'targetType', 'targetId', 'details', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'actorId', 'actorEmail', 'actorRole', 'action',
+                         'targetType', 'targetId', 'details', 'createdAt'
+                       ]);
+      allow update, delete: if false;
+    }
+
+    // 7. System Settings
+    match /system_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'global';
+      allow list: if isSignedIn() && isAdmin();
+      allow create, update: if isSignedIn() &&
+                               isValidId(settingId) &&
+                               isAdmin() &&
+                               isValidSystemSettings(incoming()) &&
+                               incoming().keys().hasAll([
+                                 'criticalThreshold', 'highThreshold', 'mediumThreshold',
+                                 'autoDuplicateCheck', 'geminiTriageEnabled', 'maintenanceMode',
+                                 'updatedBy', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'criticalThreshold', 'highThreshold', 'mediumThreshold',
+                                 'autoDuplicateCheck', 'geminiTriageEnabled', 'maintenanceMode',
+                                 'updatedBy', 'updatedAt'
+                               ]);
+      allow delete: if false;
+    }
+  }
+}
