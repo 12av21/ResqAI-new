@@ -351,3 +351,91 @@ test("Admin can manage users and system settings; non-admin cannot", async () =>
     })
   );
 });
+
+test("Suspended accounts are blocked from mutating incidents or team records, and update spoofing is rejected", async () => {
+  await seedRoles();
+  const aliceDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(OTHER_CITIZEN_UID).firestore();
+  const authorityDb = testEnv.authenticatedContext(AUTHORITY_UID).firestore();
+  const responderDb = testEnv.authenticatedContext(RESPONDER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "adarshverma7376@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("incidents").doc("inc_301").set(validIncidentPayload(CITIZEN_UID))
+  );
+
+  // Bob CANNOT spoof reporterId/authorizedUids on Alice's incident updates subcollection
+  await assertFails(
+    bobDb.collection("incidents").doc("inc_301").collection("updates").doc("upd_spoof").set({
+      incidentId: "inc_301",
+      reporterId: OTHER_CITIZEN_UID,
+      authorizedUids: [OTHER_CITIZEN_UID],
+      authorId: OTHER_CITIZEN_UID,
+      authorName: "Bob Spoof",
+      authorRole: "CITIZEN",
+      message: "Forged update",
+      statusSnapshot: "SUBMITTED",
+      createdAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Authority dispatches Carol, then Admin suspends Carol; suspended Carol cannot update mission
+  await assertSucceeds(
+    authorityDb.collection("incidents").doc("inc_301").update({
+      status: "DISPATCHED",
+      verifiedByAuthority: true,
+      assignedTeamId: "team_alpha",
+      assignedTeamName: "SwiftWater Alpha",
+      assignedResponderId: RESPONDER_UID,
+      authorizedUids: [CITIZEN_UID, RESPONDER_UID],
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("users").doc(RESPONDER_UID).update({
+      active: false,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  await assertFails(
+    responderDb.collection("incidents").doc("inc_301").update({
+      status: "EN_ROUTE",
+      rescueReport: "Suspended responder attempt",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
+  // Reactivate Carol, resolve incident, then verify Authority can confirm closure but NOT reopen
+  await assertSucceeds(
+    adminDb.collection("users").doc(RESPONDER_UID).update({
+      active: true,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    responderDb.collection("incidents").doc("inc_301").update({
+      status: "RESOLVED",
+      rescueReport: "All residents evacuated safely.",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+  await assertSucceeds(
+    authorityDb.collection("incidents").doc("inc_301").update({
+      verifiedByAuthority: true,
+      overrideReason: "Closure confirmed with sector chief",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    authorityDb.collection("incidents").doc("inc_301").update({
+      status: "DISPATCHED",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+});
+

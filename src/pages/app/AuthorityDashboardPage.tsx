@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell';
 import { IncidentCard } from '../../components/IncidentCard';
+import { TeamAvailabilityLabel } from '../../components/StatusChips';
 import { useResQ } from '../../context/ResQContext';
 import { haversineKm } from '../../lib/geoUtils';
 import { exportIncidentsCsv, exportOperationalPdfSummary } from '../../lib/reportExport';
@@ -23,6 +24,7 @@ import {
   DisasterCategory,
   FacilityType,
   IncidentStatus,
+  MissingStatus,
   PriorityLevel,
   type RiskZoneEstimate,
   TeamAvailability,
@@ -36,6 +38,7 @@ export const AuthorityDashboardPage: React.FC = () => {
     allIncidents,
     rescueTeams,
     facilities,
+    missingPersons,
     hazardReports,
     broadcasts,
     supplyRequests,
@@ -67,6 +70,7 @@ export const AuthorityDashboardPage: React.FC = () => {
   const [bcLocality, setBcLocality] = useState('All Districts');
   const [bcSeverity, setBcSeverity] = useState<'CRITICAL' | 'WARNING' | 'ADVISORY'>('WARNING');
   const [bcLang, setBcLang] = useState('English');
+  const [confirmCriticalBc, setConfirmCriticalBc] = useState(false);
 
   const localities = useMemo(
     () =>
@@ -159,6 +163,10 @@ export const AuthorityDashboardPage: React.FC = () => {
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (bcTitle.trim().length < 3 || bcMsg.trim().length < 5) return;
+    if (bcSeverity === 'CRITICAL' && !confirmCriticalBc) {
+      setConfirmCriticalBc(true);
+      return;
+    }
     await sendBroadcast({
       title: bcTitle,
       message: bcMsg,
@@ -168,6 +176,7 @@ export const AuthorityDashboardPage: React.FC = () => {
     });
     setBcTitle('');
     setBcMsg('');
+    setConfirmCriticalBc(false);
   };
 
   return (
@@ -338,6 +347,73 @@ export const AuthorityDashboardPage: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Responder Availability & Missing-Person Verification Summary */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-sm text-[#0A223C]">
+                  Rescue Team Readiness ({rescueTeams.length})
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  {availableTeams.length} available for immediate dispatch
+                </span>
+              </div>
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {rescueTeams.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-[#0A223C]">{t.teamName}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {t.capabilities.join(', ')} · {t.contactChannel}
+                      </p>
+                    </div>
+                    <TeamAvailabilityLabel status={t.availabilityStatus} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-sm text-[#0A223C]">
+                  Missing-Person Verification Queue
+                </h3>
+                <Link
+                  to="/missing"
+                  className="text-xs font-semibold text-[#D92D20] hover:underline"
+                >
+                  Open Reunification Registry
+                </Link>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-500">Missing</p>
+                  <p className="font-display font-bold text-lg text-[#0A223C] tabular-nums">
+                    {missingPersons.filter((m) => m.status === MissingStatus.MISSING).length}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#FFFAEB] border border-[#FEDF89]">
+                  <p className="text-[#B54708]">AI Candidate</p>
+                  <p className="font-display font-bold text-lg text-[#B54708] tabular-nums">
+                    {missingPersons.filter((m) => m.status === MissingStatus.CANDIDATE_FOUND).length}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#ECFDF3] border border-[#ABEFC6]">
+                  <p className="text-[#067647]">Verified</p>
+                  <p className="font-display font-bold text-lg text-[#067647] tabular-nums">
+                    {missingPersons.filter((m) => m.status === MissingStatus.VERIFIED_FOUND).length}
+                  </p>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                AI sighting matches remain unconfirmed until human Authority verification is logged.
+              </p>
+            </div>
           </div>
 
           {/* Multi-Filter Incident Explorer */}
@@ -561,12 +637,20 @@ export const AuthorityDashboardPage: React.FC = () => {
                 placeholder="Official instructions, shelter assembly addresses, and evacuation routes..."
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
               />
+              {confirmCriticalBc && (
+                <div className="p-3 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318] space-y-1">
+                  <p className="font-bold">
+                    Confirm Critical Siren Broadcast to {bcLocality}?
+                  </p>
+                  <p>Click "Confirm Critical Broadcast" below to transmit immediately.</p>
+                </div>
+              )}
               <button
                 type="submit"
                 className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#D92D20] text-white text-xs font-bold hover:bg-[#B42318] cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                Broadcast Live Alert
+                {confirmCriticalBc ? 'Confirm Critical Broadcast' : 'Broadcast Live Alert'}
               </button>
             </form>
           </div>

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express, { Request, Response, NextFunction } from 'express';
+import express, { Request, Response, NextFunction, Express } from 'express';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,6 +17,7 @@ const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId || '';
 const PORT = Number(process.env.PORT || 3000);
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const MAX_BASE64_LENGTH = 450_000;
 
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
@@ -39,13 +40,13 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-interface VerifiedFirebaseUser {
+export interface VerifiedFirebaseUser {
   uid: string;
   email?: string;
   email_verified?: boolean;
 }
 
-async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser> {
+export async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser> {
   const parts = token.split('.');
   if (parts.length !== 3) {
     throw new Error('Malformed JWT');
@@ -95,23 +96,6 @@ async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUse
 
 interface AuthedRequest extends Request {
   user?: VerifiedFirebaseUser;
-}
-
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
-  try {
-    req.user = await verifyFirebaseIdToken(token);
-    next();
-  } catch (err) {
-    res.status(401).json({
-      error: err instanceof Error ? err.message : 'Invalid authentication token',
-    });
-  }
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -258,41 +242,78 @@ const faceMatchSchema = {
   required: ['similarityScore', 'visualComparisonNotes'],
 };
 
-const rateBucket = new Map<string, { count: number; resetAt: number }>();
-
-function rateLimit(maxRequests: number, windowMs: number) {
-  return (req: AuthedRequest, res: Response, next: NextFunction) => {
-    const key = `${req.path}:${req.user?.uid || req.ip || 'anon'}`;
-    const now = Date.now();
-    const entry = rateBucket.get(key);
-    if (!entry || entry.resetAt <= now) {
-      rateBucket.set(key, { count: 1, resetAt: now + windowMs });
-      next();
-      return;
-    }
-    if (entry.count >= maxRequests) {
-      res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before retrying.' });
-      return;
-    }
-    entry.count += 1;
-    next();
-  };
+export interface CreateAppOptions {
+  verifyToken?: (token: string) => Promise<VerifiedFirebaseUser>;
+  includeViteOrStatic?: boolean;
+  rateLimitOverride?: number;
 }
 
-const contactSubmissions: Array<{
-  id: string;
-  name: string;
-  email: string;
-  organization: string;
-  topic: string;
-  message: string;
-  createdAt: string;
-}> = [];
-
-async function startServer() {
+export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
+  const verifyToken = options.verifyToken ?? verifyFirebaseIdToken;
+  const includeViteOrStatic = options.includeViteOrStatic ?? true;
   const app = express();
   app.set('trust proxy', 1);
+
+  // Baseline security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-XSS-Protection', '0');
+    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    next();
+  });
+
   app.use(express.json({ limit: '4mb' }));
+
+  const rateBucket = new Map<string, { count: number; resetAt: number }>();
+
+  function rateLimit(maxRequests: number, windowMs: number) {
+    const effectiveMax = options.rateLimitOverride ?? maxRequests;
+    return (req: AuthedRequest, res: Response, next: NextFunction) => {
+      const key = `${req.path}:${req.user?.uid || req.ip || 'anon'}`;
+      const now = Date.now();
+      const entry = rateBucket.get(key);
+      if (!entry || entry.resetAt <= now) {
+        rateBucket.set(key, { count: 1, resetAt: now + windowMs });
+        next();
+        return;
+      }
+      if (entry.count >= effectiveMax) {
+        res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before retrying.' });
+        return;
+      }
+      entry.count += 1;
+      next();
+    };
+  }
+
+  async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    try {
+      req.user = await verifyToken(token);
+      next();
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Invalid authentication token',
+      });
+    }
+  }
+
+  const contactSubmissions: Array<{
+    id: string;
+    name: string;
+    email: string;
+    organization: string;
+    topic: string;
+    message: string;
+    createdAt: string;
+  }> = [];
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -308,8 +329,10 @@ async function startServer() {
     if (
       typeof name !== 'string' ||
       name.trim().length < 2 ||
+      name.trim().length > 120 ||
       typeof email !== 'string' ||
       !email.includes('@') ||
+      email.trim().length > 160 ||
       typeof message !== 'string' ||
       message.trim().length < 10
     ) {
@@ -343,15 +366,6 @@ async function startServer() {
     requireAuth,
     rateLimit(30, 60_000),
     async (req: AuthedRequest, res) => {
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error: 'Gemini API key is not configured on the server.',
-          code: 'GEMINI_NOT_CONFIGURED',
-        });
-        return;
-      }
-
       const {
         title,
         selectedCategory,
@@ -368,25 +382,62 @@ async function startServer() {
         language,
       } = req.body ?? {};
 
-      if (typeof title !== 'string' || typeof description !== 'string') {
-        res.status(400).json({ error: 'Missing required incident fields' });
+      if (
+        typeof title !== 'string' ||
+        title.trim().length < 2 ||
+        title.trim().length > 200 ||
+        typeof description !== 'string' ||
+        description.trim().length < 5 ||
+        description.trim().length > 4000
+      ) {
+        res.status(400).json({ error: 'Missing or invalid required incident fields' });
+        return;
+      }
+
+      if (
+        latitude !== undefined &&
+        (typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90)
+      ) {
+        res.status(400).json({ error: 'Invalid latitude coordinate' });
+        return;
+      }
+
+      if (
+        longitude !== undefined &&
+        (typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180)
+      ) {
+        res.status(400).json({ error: 'Invalid longitude coordinate' });
+        return;
+      }
+
+      if (typeof evidenceBase64 === 'string' && evidenceBase64.length > MAX_BASE64_LENGTH) {
+        res.status(400).json({ error: 'Evidence image payload exceeds maximum allowed size.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server.',
+          code: 'GEMINI_NOT_CONFIGURED',
+        });
         return;
       }
 
       const promptText = [
         'You are ResQAI emergency triage intelligence. Analyze this SOS incident and return strict JSON.',
-        `Title: ${title}`,
-        `Reporter Category: ${selectedCategory}`,
-        `Reporter Language Hint: ${typeof language === 'string' ? language : 'English'}`,
-        `Description: ${description}`,
-        `Severity Info: ${severityInfo || 'Standard'}`,
-        `Affected People: ${Number(affectedPeople) || 0}`,
-        `Locality: ${locality} (${latitude}, ${longitude})`,
+        `Title: ${title.trim()}`,
+        `Reporter Category: ${String(selectedCategory || 'OTHER').slice(0, 40)}`,
+        `Reporter Language Hint: ${typeof language === 'string' ? language.slice(0, 40) : 'English'}`,
+        `Description: ${description.trim()}`,
+        `Severity Info: ${String(severityInfo || 'Standard').slice(0, 200)}`,
+        `Affected People: ${Math.max(0, Number(affectedPeople) || 0)}`,
+        `Locality: ${String(locality || 'Unknown').slice(0, 200)} (${latitude ?? 0}, ${longitude ?? 0})`,
         `Scoring Thresholds: CRITICAL >= ${thresholds?.criticalThreshold ?? 80}, HIGH >= ${thresholds?.highThreshold ?? 55}, MEDIUM >= ${thresholds?.mediumThreshold ?? 30}.`,
         'Nearby Active Incidents (within 5km):',
-        candidatesText || 'None within 5 km.',
+        String(candidatesText || 'None within 5 km.').slice(0, 3000),
         'Geospatial Resource Candidates:',
-        resourcesText || 'None registered.',
+        String(resourcesText || 'None registered.').slice(0, 3000),
         'Provide concise English operational triage summary, priorityRationale, and missingInfoWarnings for dispatchers. Never fabricate unverified facts.',
       ].join('\n');
 
@@ -440,18 +491,18 @@ async function startServer() {
     requireAuth,
     rateLimit(15, 60_000),
     async (req: AuthedRequest, res) => {
+      const { historicalSummary } = req.body ?? {};
+      if (typeof historicalSummary !== 'string' || historicalSummary.trim().length < 5) {
+        res.status(400).json({ error: 'Provide regional incident records to analyze risk zones.' });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
           error: 'Gemini API key is not configured on the server.',
           code: 'GEMINI_NOT_CONFIGURED',
         });
-        return;
-      }
-
-      const { historicalSummary } = req.body ?? {};
-      if (typeof historicalSummary !== 'string' || historicalSummary.trim().length < 5) {
-        res.status(400).json({ error: 'Provide regional incident records to analyze risk zones.' });
         return;
       }
 
@@ -495,6 +546,12 @@ async function startServer() {
     requireAuth,
     rateLimit(25, 60_000),
     async (req: AuthedRequest, res) => {
+      const { question, language, locality, activeContext } = req.body ?? {};
+      if (typeof question !== 'string' || question.trim().length < 3 || question.trim().length > 1000) {
+        res.status(400).json({ error: 'Enter a valid question (3-1000 characters) for the emergency assistant.' });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
@@ -504,16 +561,10 @@ async function startServer() {
         return;
       }
 
-      const { question, language, locality, activeContext } = req.body ?? {};
-      if (typeof question !== 'string' || question.trim().length < 3) {
-        res.status(400).json({ error: 'Enter a question for the emergency assistant.' });
-        return;
-      }
-
       const prompt = [
         'You are the ResQAI Emergency Preparedness & Safety Assistant.',
-        `Respond clearly in ${typeof language === 'string' && language.trim() ? language.trim() : 'English'}.`,
-        `Location Context: ${typeof locality === 'string' ? locality : 'Unspecified'}.`,
+        `Respond clearly in ${typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English'}.`,
+        `Location Context: ${typeof locality === 'string' ? locality.slice(0, 120) : 'Unspecified'}.`,
         activeContext ? `Nearby Situation Context: ${String(activeContext).slice(0, 800)}` : '',
         `User Question: ${question.trim().slice(0, 800)}`,
         'Provide concise, practical life-safety guidance. Always include one sentence reminding the user that AI guidance assists preparedness and never overrides official evacuation or rescue authority instructions.',
@@ -547,6 +598,22 @@ async function startServer() {
     requireAuth,
     rateLimit(25, 60_000),
     async (req: AuthedRequest, res) => {
+      const { personName, physicalDescription, referenceBase64, candidateBase64, candidateNotes } =
+        req.body ?? {};
+
+      if (!referenceBase64 && !candidateBase64 && !candidateNotes?.trim()) {
+        res.status(400).json({ error: 'Provide a candidate photo or field observation notes.' });
+        return;
+      }
+
+      if (
+        (typeof referenceBase64 === 'string' && referenceBase64.length > MAX_BASE64_LENGTH) ||
+        (typeof candidateBase64 === 'string' && candidateBase64.length > MAX_BASE64_LENGTH)
+      ) {
+        res.status(400).json({ error: 'Comparison image payload exceeds maximum allowed size.' });
+        return;
+      }
+
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
@@ -556,19 +623,11 @@ async function startServer() {
         return;
       }
 
-      const { personName, physicalDescription, referenceBase64, candidateBase64, candidateNotes } =
-        req.body ?? {};
-
-      if (!referenceBase64 && !candidateBase64 && !candidateNotes?.trim()) {
-        res.status(400).json({ error: 'Provide a candidate photo or field observation notes.' });
-        return;
-      }
-
       const promptText = [
         'Compare a missing person record with a newly sighted candidate report for disaster family reunification.',
-        `Missing Person Name: ${personName || 'Unknown'}`,
-        `Recorded Physical Description: ${physicalDescription || 'None provided'}`,
-        `Field Candidate Observation: ${candidateNotes || 'No text notes provided'}`,
+        `Missing Person Name: ${String(personName || 'Unknown').slice(0, 120)}`,
+        `Recorded Physical Description: ${String(physicalDescription || 'None provided').slice(0, 600)}`,
+        `Field Candidate Observation: ${String(candidateNotes || 'No text notes provided').slice(0, 800)}`,
         'Evaluate visual and descriptive consistency objectively. Return similarityScore (0.0 to 1.0) and visualComparisonNotes.',
         'Always emphasize that human authority confirmation is mandatory before confirming identity.',
       ].join('\n');
@@ -623,6 +682,12 @@ async function startServer() {
   );
 
   app.post('/api/ai/guidance', requireAuth, rateLimit(25, 60_000), async (req: AuthedRequest, res) => {
+    const { categoryLabel, locality, language } = req.body ?? {};
+    if (categoryLabel !== undefined && typeof categoryLabel !== 'string') {
+      res.status(400).json({ error: 'Invalid categoryLabel' });
+      return;
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -632,8 +697,11 @@ async function startServer() {
       return;
     }
 
-    const { categoryLabel, locality, language } = req.body ?? {};
-    const prompt = `Provide clear, actionable, concise emergency survival instructions (5 bullet points max) in ${typeof language === 'string' && language.trim() ? language.trim() : 'English'} for a citizen experiencing a ${categoryLabel || 'disaster'} near ${locality || 'their current location'}. Include immediate life-safety actions, evacuation prep, and signal tips. End with a note reminding them to follow official local rescue directives.`;
+    const safeCat = String(categoryLabel || 'disaster').slice(0, 80);
+    const safeLoc = String(locality || 'their current location').slice(0, 120);
+    const safeLang = typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+
+    const prompt = `Provide clear, actionable, concise emergency survival instructions (5 bullet points max) in ${safeLang} for a citizen experiencing a ${safeCat} near ${safeLoc}. Include immediate life-safety actions, evacuation prep, and signal tips. End with a note reminding them to follow official local rescue directives.`;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -664,27 +732,36 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  if (includeViteOrStatic) {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, hmr: false },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.join(__dirname, 'dist');
+      app.use(express.static(distDir));
+      app.get('/{*splat}', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ResQAI server listening on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start ResQAI server:', err);
-  process.exit(1);
-});
+const isTestEnv = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+if (!isTestEnv) {
+  createApp()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`ResQAI server listening on http://0.0.0.0:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start ResQAI server:', err);
+      process.exit(1);
+    });
+}

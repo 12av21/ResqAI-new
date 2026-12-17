@@ -43,6 +43,8 @@ export const ResponderDashboardPage: React.FC = () => {
   const [tab, setTab] = useState<'active' | 'history' | 'logistics'>('active');
   const [missionNotes, setMissionNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmResolveId, setConfirmResolveId] = useState<string | null>(null);
+  const [confirmResponderSos, setConfirmResponderSos] = useState(false);
 
   // Supply request form
   const [resType, setResType] = useState<SupplyResourceType>('MEDICAL_EQUIPMENT');
@@ -200,12 +202,28 @@ export const ResponderDashboardPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => void handleResponderSos()}
+            onClick={() => {
+              if (!confirmResponderSos) {
+                setConfirmResponderSos(true);
+                return;
+              }
+              setConfirmResponderSos(false);
+              void handleResponderSos();
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D92D20] text-white text-xs font-bold hover:bg-[#B42318] cursor-pointer"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            Responder SOS
+            {confirmResponderSos ? 'Confirm Responder SOS Beacon' : 'Responder SOS'}
           </button>
+          {confirmResponderSos && (
+            <button
+              type="button"
+              onClick={() => setConfirmResponderSos(false)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
         </div>
       </div>
 
@@ -381,21 +399,42 @@ export const ResponderDashboardPage: React.FC = () => {
                         </button>
                       )}
                       {(isEnRoute || isInProgress || isDispatched) && (
-                        <button
-                          type="button"
-                          disabled={busyId === inc.id}
-                          onClick={() =>
-                            void advanceMission(
-                              inc,
-                              IncidentStatus.RESOLVED,
-                              'All survivors stabilized and evacuated; mission resolved.'
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#067647] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Complete & Resolve
-                        </button>
+                        confirmResolveId === inc.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === inc.id}
+                              onClick={() => {
+                                setConfirmResolveId(null);
+                                void advanceMission(
+                                  inc,
+                                  IncidentStatus.RESOLVED,
+                                  'All survivors stabilized and evacuated; mission resolved.'
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#067647] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              Confirm Resolve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResolveId(null)}
+                              className="px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === inc.id}
+                            onClick={() => setConfirmResolveId(inc.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#067647] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Complete & Resolve
+                          </button>
+                        )
                       )}
                     </div>
                   </div>

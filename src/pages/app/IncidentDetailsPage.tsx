@@ -55,6 +55,7 @@ export const IncidentDetailsPage: React.FC = () => {
     userLon,
     verifyAndDispatch,
     updateMissionStatus,
+    updateCitizenIncident,
   } = useResQ();
 
   const incident = useMemo(() => {
@@ -94,6 +95,15 @@ export const IncidentDetailsPage: React.FC = () => {
   const [rescueNote, setRescueNote] = useState('');
   const [responderBusy, setResponderBusy] = useState(false);
 
+  // Citizen reporter edit/cancel state
+  const [editDesc, setEditDesc] = useState('');
+  const [editPeople, setEditPeople] = useState(1);
+  const [editSeverity, setEditSeverity] = useState('');
+  const [citizenBusy, setCitizenBusy] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<
+    null | 'CITIZEN_CANCEL' | 'AUTHORITY_REJECT' | 'AUTHORITY_MERGE' | 'RESPONDER_RESOLVE'
+  >(null);
+
   const rankedTeams = useMemo(() => {
     if (!incident) return [];
     return rankRescueTeams(incident.latitude, incident.longitude, incident.category, rescueTeams);
@@ -130,6 +140,9 @@ export const IncidentDetailsPage: React.FC = () => {
         ''
     );
     setMergeTargetId(incident.possibleDuplicateOfId || '');
+    setEditDesc(incident.description);
+    setEditPeople(incident.affectedPeople);
+    setEditSeverity(incident.severityInfo);
   }, [incident, rankedHospitals, rankedShelters, rankedTeams]);
 
   if (!incident) {
@@ -195,8 +208,28 @@ export const IncidentDetailsPage: React.FC = () => {
         rescueReport: rescueNote.trim() || fallbackMsg,
       });
       setRescueNote('');
+      setConfirmAction(null);
     } finally {
       setResponderBusy(false);
+    }
+  };
+
+  const isReporterEditable =
+    incident.reporterId === userProfile?.userId && incident.status === IncidentStatus.SUBMITTED;
+
+  const handleCitizenSave = async (cancelReport: boolean) => {
+    setCitizenBusy(true);
+    try {
+      await updateCitizenIncident({
+        incidentId: incident.id,
+        description: editDesc,
+        affectedPeople: editPeople,
+        severityInfo: editSeverity,
+        cancel: cancelReport,
+      });
+      setConfirmAction(null);
+    } finally {
+      setCitizenBusy(false);
     }
   };
 
@@ -554,40 +587,172 @@ export const IncidentDetailsPage: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-2">
+                {incident.status === IncidentStatus.RESOLVED ? (
+                  <div className="pt-2 space-y-2">
+                    <div className="p-3 rounded-lg bg-[#ECFDF3] border border-[#ABEFC6] text-xs text-[#067647]">
+                      Responder marked this incident <strong>Resolved</strong>. Authority Command can
+                      log final closure verification with an optional audit note above.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => void handleCommandAction(IncidentStatus.RESOLVED)}
+                      className="w-full py-2.5 rounded-lg bg-[#067647] text-white font-bold hover:opacity-95 cursor-pointer disabled:opacity-60"
+                    >
+                      Verify Incident Closure
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => void handleCommandAction(IncidentStatus.VERIFIED)}
+                      className="py-2 rounded-lg border border-slate-300 text-[#0A223C] font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                    >
+                      Mark Verified
+                    </button>
+                    <button
+                      type="button"
+                      disabled={commandBusy || !selectedTeamId}
+                      onClick={() => void handleCommandAction(IncidentStatus.DISPATCHED)}
+                      className="py-2 rounded-lg bg-[#D92D20] text-white font-bold hover:bg-[#B42318] cursor-pointer disabled:opacity-50"
+                    >
+                      Dispatch Rescue Unit
+                    </button>
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => setConfirmAction('AUTHORITY_MERGE')}
+                      className="py-2 rounded-lg border border-[#FEDF89] bg-[#FFFAEB] text-[#B54708] font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
+                    >
+                      Merge Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => setConfirmAction('AUTHORITY_REJECT')}
+                      className="py-2 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                    >
+                      Reject Report
+                    </button>
+                  </div>
+                )}
+
+                {(confirmAction === 'AUTHORITY_MERGE' || confirmAction === 'AUTHORITY_REJECT') && (
+                  <div className="p-3 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs space-y-2">
+                    <p className="font-bold text-[#B42318]">
+                      {confirmAction === 'AUTHORITY_MERGE'
+                        ? 'Confirm merging this incident as a duplicate?'
+                        : 'Confirm rejecting this SOS report?'}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={commandBusy}
+                        onClick={() => {
+                          const target =
+                            confirmAction === 'AUTHORITY_MERGE'
+                              ? IncidentStatus.MERGED_DUPLICATE
+                              : IncidentStatus.REJECTED;
+                          setConfirmAction(null);
+                          void handleCommandAction(target);
+                        }}
+                        className="px-3 py-1.5 rounded bg-[#D92D20] text-white font-semibold cursor-pointer"
+                      >
+                        Confirm Action
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction(null)}
+                        className="px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Citizen Reporter Self-Service Edit / Cancel Panel (SUBMITTED only) */}
+          {isReporterEditable && (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+              <h3 className="font-display font-bold text-base text-[#0A223C]">
+                Update or Cancel Your Submitted SOS
+              </h3>
+              <p className="text-xs text-slate-600">
+                While awaiting verification, you can clarify conditions, update headcount, or cancel if safe.
+              </p>
+              <div className="space-y-2.5 text-xs">
+                <textarea
+                  rows={3}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  placeholder="Update situation details..."
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    value={editPeople}
+                    onChange={(e) => setEditPeople(Math.max(0, Number(e.target.value) || 0))}
+                    className="px-3 py-2 rounded-lg border border-slate-300 tabular-nums"
+                    aria-label="Affected People"
+                  />
+                  <input
+                    type="text"
+                    value={editSeverity}
+                    onChange={(e) => setEditSeverity(e.target.value)}
+                    placeholder="Severity condition"
+                    className="px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={commandBusy}
-                    onClick={() => void handleCommandAction(IncidentStatus.VERIFIED)}
-                    className="py-2 rounded-lg border border-slate-300 text-[#0A223C] font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                    disabled={citizenBusy || editDesc.trim().length < 5}
+                    onClick={() => void handleCitizenSave(false)}
+                    className="px-4 py-2 rounded-lg bg-[#0A223C] text-white font-semibold hover:bg-[#102E52] disabled:opacity-60 cursor-pointer"
                   >
-                    Mark Verified
+                    Save Report Updates
                   </button>
                   <button
                     type="button"
-                    disabled={commandBusy || !selectedTeamId}
-                    onClick={() => void handleCommandAction(IncidentStatus.DISPATCHED)}
-                    className="py-2 rounded-lg bg-[#D92D20] text-white font-bold hover:bg-[#B42318] cursor-pointer disabled:opacity-50"
+                    disabled={citizenBusy}
+                    onClick={() => setConfirmAction('CITIZEN_CANCEL')}
+                    className="px-4 py-2 rounded-lg border border-[#FECDCA] text-[#B42318] font-semibold hover:bg-[#FEF3F2] disabled:opacity-60 cursor-pointer"
                   >
-                    Dispatch Rescue Unit
-                  </button>
-                  <button
-                    type="button"
-                    disabled={commandBusy}
-                    onClick={() => void handleCommandAction(IncidentStatus.MERGED_DUPLICATE)}
-                    className="py-2 rounded-lg border border-[#FEDF89] bg-[#FFFAEB] text-[#B54708] font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
-                  >
-                    Merge Duplicate
-                  </button>
-                  <button
-                    type="button"
-                    disabled={commandBusy}
-                    onClick={() => void handleCommandAction(IncidentStatus.REJECTED)}
-                    className="py-2 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
-                  >
-                    Reject Report
+                    Cancel SOS Report
                   </button>
                 </div>
+                {confirmAction === 'CITIZEN_CANCEL' && (
+                  <div className="p-3 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] space-y-2">
+                    <p className="font-bold text-[#B42318]">
+                      Are you sure you are safe and want to withdraw this SOS request?
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={citizenBusy}
+                        onClick={() => void handleCitizenSave(true)}
+                        className="px-3 py-1.5 rounded bg-[#D92D20] text-white font-semibold cursor-pointer"
+                      >
+                        Yes, Cancel SOS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction(null)}
+                        className="px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Keep Active
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -636,18 +801,42 @@ export const IncidentDetailsPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={responderBusy}
-                  onClick={() =>
-                    void handleResponderUpdate(
-                      IncidentStatus.RESOLVED,
-                      'Survivors stabilized and scene cleared.'
-                    )
-                  }
+                  onClick={() => setConfirmAction('RESPONDER_RESOLVE')}
                   className="inline-flex items-center justify-center gap-1 py-2 rounded-lg bg-[#067647] text-white font-semibold hover:opacity-95 cursor-pointer disabled:opacity-60"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Resolve
                 </button>
               </div>
+              {confirmAction === 'RESPONDER_RESOLVE' && (
+                <div className="p-3 rounded-lg bg-[#ECFDF3] border border-[#ABEFC6] text-xs space-y-2">
+                  <p className="font-bold text-[#067647]">
+                    Confirm all survivors are safe and mark this mission RESOLVED?
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={responderBusy}
+                      onClick={() =>
+                        void handleResponderUpdate(
+                          IncidentStatus.RESOLVED,
+                          'Survivors stabilized and scene cleared.'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded bg-[#067647] text-white font-semibold cursor-pointer"
+                    >
+                      Confirm Resolve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

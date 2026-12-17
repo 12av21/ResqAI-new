@@ -27,7 +27,7 @@ interface ProtectedRouteProps {
   children: React.ReactNode;
 }
 
-const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles, children }) => {
+export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles, children }) => {
   const { authReady, firebaseUser, userProfile, effectiveRole } = useResQ();
 
   if (!authReady) {
@@ -42,6 +42,22 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles, children 
 
   if (!firebaseUser || !userProfile) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (!userProfile.active) {
+    return (
+      <div className="min-h-screen bg-[#F4F7FB] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-red-200 rounded-2xl p-6 text-center space-y-2 shadow-sm">
+          <p className="text-xs font-bold uppercase tracking-wider text-red-700">Account Suspended</p>
+          <p className="text-sm font-semibold text-[#0A223C]">
+            Access for {userProfile.email} has been suspended by an administrator.
+          </p>
+          <p className="text-xs text-slate-600">
+            Contact your emergency operations administrator if you require access restoration.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   if (

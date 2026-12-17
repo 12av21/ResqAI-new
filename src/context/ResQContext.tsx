@@ -42,6 +42,7 @@ import {
   submitIncidentOnline,
   toggleHazardVerification,
   updateOwnProfile,
+  updateOwnSubmittedIncident,
   updateResponderMissionStatus,
   updateSupplyRequestStatus,
   updateSystemSettings,
@@ -159,6 +160,13 @@ interface ResQContextValue {
   submitSosReport: (input: SosFormSubmission) => Promise<SosSubmissionOutcome>;
   syncOfflineQueueNow: () => Promise<number>;
   removeQueuedReport: (idempotencyKey: string) => Promise<void>;
+  updateCitizenIncident: (params: {
+    incidentId: string;
+    description: string;
+    affectedPeople: number;
+    severityInfo: string;
+    cancel?: boolean;
+  }) => Promise<void>;
   verifyAndDispatch: (params: {
     incident: Incident;
     newStatus: IncidentStatus;
@@ -352,7 +360,7 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  // Auth listener
+  // Auth listener with offline cached profile fallback so offline reload keeps Citizen SOS access
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
@@ -377,10 +385,25 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void ensureUserProfile()
         .then((prof) => {
           setUserProfile(prof);
+          void saveCacheSnapshot(`user_profile_${prof.userId}`, prof);
           setAuthReady(true);
         })
-        .catch((err) => {
-          console.error('Failed to ensure user profile:', err);
+        .catch(async (err) => {
+          const cached = await loadCacheSnapshot<UserProfile>(`user_profile_${user.uid}`);
+          if (cached) {
+            setUserProfile(cached);
+          } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            setUserProfile({
+              id: user.uid,
+              userId: user.uid,
+              displayName: (user.displayName || user.email?.split('@')[0] || 'ResQAI Citizen').slice(0, 80),
+              email: (user.email || 'offline@resqai.app').slice(0, 120),
+              role: UserRole.CITIZEN,
+              active: true,
+            });
+          } else {
+            console.error('Failed to ensure user profile:', err);
+          }
           setAuthReady(true);
         });
 
@@ -389,11 +412,27 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsub();
   }, []);
 
+  // Revalidate user profile from server whenever browser reconnects
+  useEffect(() => {
+    if (!isOnline || !firebaseUser) return;
+    void ensureUserProfile()
+      .then((prof) => {
+        setUserProfile(prof);
+        void saveCacheSnapshot(`user_profile_${prof.userId}`, prof);
+      })
+      .catch(() => {
+        // Keep current state if transient reconnect error occurs
+      });
+  }, [isOnline, firebaseUser]);
+
   // Observe user profile in real time
   useEffect(() => {
     if (!firebaseUser) return;
     const unsub = observeCurrentUserProfile(firebaseUser.uid, (prof) => {
-      if (prof) setUserProfile(prof);
+      if (prof) {
+        setUserProfile(prof);
+        void saveCacheSnapshot(`user_profile_${prof.userId}`, prof);
+      }
     });
     return () => unsub();
   }, [firebaseUser]);
@@ -953,6 +992,23 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [notifications]
   );
 
+  const updateCitizenIncident = useCallback(
+    async (params: {
+      incidentId: string;
+      description: string;
+      affectedPeople: number;
+      severityInfo: string;
+      cancel?: boolean;
+    }) => {
+      await updateOwnSubmittedIncident(params);
+      showToast(
+        params.cancel ? 'SOS report cancelled.' : 'SOS report details updated.',
+        params.cancel ? 'warning' : 'success'
+      );
+    },
+    [showToast]
+  );
+
   const verifyAndDispatch = useCallback(
     async (params: {
       incident: Incident;
@@ -1076,10 +1132,24 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateAdminUserRbac = useCallback(
     async (targetUid: string, role: UserRole, active: boolean) => {
       if (!userProfile) return;
+      if (targetUid === userProfile.userId && (role !== UserRole.ADMIN || !active)) {
+        showToast('Cannot demote or suspend your own active Admin account.', 'error');
+        return;
+      }
+      const activeAdmins = allUsers.filter((u) => u.role === UserRole.ADMIN && u.active);
+      const targetIsLastActiveAdmin =
+        activeAdmins.length <= 1 && activeAdmins.some((u) => u.userId === targetUid);
+      if (targetIsLastActiveAdmin && (role !== UserRole.ADMIN || !active)) {
+        showToast(
+          'Protected: Cannot remove or suspend the last active platform Administrator.',
+          'error'
+        );
+        return;
+      }
       await updateUserRoleAndStatus(targetUid, role, active, userProfile);
-      showToast(`Updated account role to ${role}.`, 'success');
+      showToast(`Updated account role to ${role} (${active ? 'Active' : 'Suspended'}).`, 'success');
     },
-    [showToast, userProfile]
+    [allUsers, showToast, userProfile]
   );
 
   const saveSystemSettingsConfig = useCallback(
@@ -1255,6 +1325,7 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     submitSosReport,
     syncOfflineQueueNow,
     removeQueuedReport,
+    updateCitizenIncident,
     verifyAndDispatch,
     updateMissionStatus,
     updateTeamStatus,

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Building2,
   ClipboardList,
   Plus,
@@ -11,11 +12,14 @@ import {
   Users,
 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell';
+import { IncidentCard } from '../../components/IncidentCard';
 import { formatTimestamp, TeamAvailabilityLabel } from '../../components/StatusChips';
 import { useResQ } from '../../context/ResQContext';
+import { haversineKm } from '../../lib/geoUtils';
 import {
   FacilityStatus,
   FacilityType,
+  IncidentStatus,
   TeamAvailability,
   USER_ROLE_LABELS,
   UserRole,
@@ -31,6 +35,8 @@ export const AdminDashboardPage: React.FC = () => {
     rescueTeams,
     facilities,
     allIncidents,
+    missingPersons,
+    volunteers,
     auditLogs,
     systemSettings,
     offlineQueue,
@@ -41,7 +47,18 @@ export const AdminDashboardPage: React.FC = () => {
     seedRegionalInfrastructure,
   } = useResQ();
 
-  const [tab, setTab] = useState<'rbac' | 'resources' | 'config' | 'audit' | 'health'>('rbac');
+  const [tab, setTab] = useState<'rbac' | 'emergencies' | 'resources' | 'config' | 'audit' | 'health'>('rbac');
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'ALL' | UserRole>('ALL');
+  const [userStatusFilter, setUserStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED'>('ALL');
+  const [pendingRbacConfirm, setPendingRbacConfirm] = useState<{
+    userId: string;
+    label: string;
+    nextRole: UserRole;
+    nextActive: boolean;
+  } | null>(null);
+  const [incidentSearch, setIncidentSearch] = useState('');
+  const [incidentStatusFilter, setIncidentStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
 
   // Config sliders & toggles
   const [criticalT, setCriticalT] = useState(systemSettings.criticalThreshold);
@@ -89,6 +106,55 @@ export const AdminDashboardPage: React.FC = () => {
       .then(setHealthInfo)
       .catch(() => setHealthInfo(null));
   }, [tab]);
+
+  const activeAdminCount = useMemo(
+    () => allUsers.filter((u) => u.role === UserRole.ADMIN && u.active).length,
+    [allUsers]
+  );
+
+  const roleCounts = useMemo(
+    () => ({
+      CITIZEN: allUsers.filter((u) => u.role === UserRole.CITIZEN).length,
+      RESPONDER: allUsers.filter((u) => u.role === UserRole.RESPONDER).length,
+      AUTHORITY: allUsers.filter((u) => u.role === UserRole.AUTHORITY).length,
+      ADMIN: allUsers.filter((u) => u.role === UserRole.ADMIN).length,
+      SUSPENDED: allUsers.filter((u) => !u.active).length,
+    }),
+    [allUsers]
+  );
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return allUsers.filter((u) => {
+      if (userRoleFilter !== 'ALL' && u.role !== userRoleFilter) return false;
+      if (userStatusFilter === 'ACTIVE' && !u.active) return false;
+      if (userStatusFilter === 'SUSPENDED' && u.active) return false;
+      if (
+        q &&
+        !u.displayName.toLowerCase().includes(q) &&
+        !u.email.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [allUsers, userRoleFilter, userSearch, userStatusFilter]);
+
+  const filteredIncidents = useMemo(() => {
+    const q = incidentSearch.trim().toLowerCase();
+    return allIncidents.filter((i) => {
+      if (incidentStatusFilter !== 'ALL' && i.status !== incidentStatusFilter) return false;
+      if (
+        q &&
+        !i.title.toLowerCase().includes(q) &&
+        !i.locality.toLowerCase().includes(q) &&
+        !i.reporterName.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [allIncidents, incidentSearch, incidentStatusFilter]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,27 +220,53 @@ export const AdminDashboardPage: React.FC = () => {
       subtitle="Manage RBAC roles, rescue infrastructure, AI priority thresholds, and immutable audit logs"
     >
       {/* Top Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Registered Accounts</p>
-          <p className="font-display font-bold text-2xl text-[#0A223C] mt-1 tabular-nums">
-            {allUsers.length}
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Users (C/R/Au/Ad)</p>
+          <p className="font-display font-bold text-lg text-[#0A223C] mt-1 tabular-nums">
+            {allUsers.length}{' '}
+            <span className="text-xs font-normal text-slate-500">
+              ({roleCounts.CITIZEN}/{roleCounts.RESPONDER}/{roleCounts.AUTHORITY}/{roleCounts.ADMIN})
+            </span>
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Rescue Units / Facilities</p>
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Suspended Accounts</p>
+          <p className="font-display font-bold text-2xl text-[#B42318] mt-1 tabular-nums">
+            {roleCounts.SUSPENDED}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Active / Resolved SOS</p>
+          <p className="font-display font-bold text-2xl text-[#D92D20] mt-1 tabular-nums">
+            {
+              allIncidents.filter(
+                (i) =>
+                  i.status !== IncidentStatus.RESOLVED &&
+                  i.status !== IncidentStatus.REJECTED &&
+                  i.status !== IncidentStatus.MERGED_DUPLICATE
+              ).length
+            }{' '}
+            /{' '}
+            <span className="text-[#067647]">
+              {allIncidents.filter((i) => i.status === IncidentStatus.RESOLVED).length}
+            </span>
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Teams / Facilities</p>
           <p className="font-display font-bold text-2xl text-[#0A223C] mt-1 tabular-nums">
             {rescueTeams.length} / {facilities.length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Total Database Incidents</p>
-          <p className="font-display font-bold text-2xl text-[#D92D20] mt-1 tabular-nums">
-            {allIncidents.length}
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Missing / Volunteers</p>
+          <p className="font-display font-bold text-2xl text-[#0A223C] mt-1 tabular-nums">
+            {missingPersons.length} / {volunteers.length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Immutable Audit Logs</p>
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Audit Entries</p>
           <p className="font-display font-bold text-2xl text-[#067647] mt-1 tabular-nums">
             {auditLogs.length}
           </p>
@@ -185,6 +277,7 @@ export const AdminDashboardPage: React.FC = () => {
       <div className="flex flex-wrap gap-2 mb-6 border-b border-slate-200 pb-3">
         {[
           { id: 'rbac', label: 'Users & RBAC', icon: Users },
+          { id: 'emergencies', label: `Emergencies (${allIncidents.length})`, icon: AlertTriangle },
           { id: 'resources', label: 'Teams & Facilities', icon: Truck },
           { id: 'config', label: 'AI & Thresholds', icon: Sliders },
           { id: 'audit', label: 'Audit Logs', icon: ClipboardList },
@@ -211,15 +304,74 @@ export const AdminDashboardPage: React.FC = () => {
 
       {tab === 'rbac' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display font-bold text-base text-[#0A223C]">
-                Role-Based Access Control Directory
-              </h2>
-              <p className="text-xs text-slate-500">
-                Assign Citizen, Responder, Authority, or Admin roles. Every change is logged.
-              </p>
+          <div className="p-5 border-b border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display font-bold text-base text-[#0A223C]">
+                  Role-Based Access Control Directory ({filteredUsers.length} / {allUsers.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Assign Citizen, Responder, Authority, or Admin roles. Last-active-Admin protection is enforced.
+                </p>
+              </div>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="search"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search by name or email..."
+                className="px-3 py-2 rounded-lg border border-slate-300 text-xs"
+              />
+              <select
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value as 'ALL' | UserRole)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="ALL">All Roles</option>
+                {Object.values(UserRole).map((r) => (
+                  <option key={r} value={r}>
+                    {USER_ROLE_LABELS[r]}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={userStatusFilter}
+                onChange={(e) => setUserStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'SUSPENDED')}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="ACTIVE">Active Only</option>
+                <option value="SUSPENDED">Suspended Only</option>
+              </select>
+            </div>
+            {pendingRbacConfirm && (
+              <div className="p-3 rounded-lg bg-[#FFFAEB] border border-[#FEDF89] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#B54708]">
+                  Confirm governance change: {pendingRbacConfirm.label}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const c = pendingRbacConfirm;
+                      setPendingRbacConfirm(null);
+                      void updateAdminUserRbac(c.userId, c.nextRole, c.nextActive);
+                    }}
+                    className="px-3 py-1 rounded bg-[#D92D20] text-white font-semibold cursor-pointer"
+                  >
+                    Confirm Change
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRbacConfirm(null)}
+                    className="px-3 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -232,19 +384,39 @@ export const AdminDashboardPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {allUsers.map((u) => {
+                {filteredUsers.map((u) => {
                   const isSelf = u.userId === userProfile?.userId;
+                  const isSoleAdmin =
+                    u.role === UserRole.ADMIN && u.active && activeAdminCount <= 1;
+                  const locked = isSelf || isSoleAdmin;
                   return (
                     <tr key={u.userId}>
-                      <td className="px-4 py-3 font-semibold text-[#0A223C]">{u.displayName}</td>
+                      <td className="px-4 py-3 font-semibold text-[#0A223C]">
+                        {u.displayName}
+                        {isSoleAdmin && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600">
+                            Sole Active Admin
+                          </span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-slate-600">{u.email}</td>
                       <td className="px-4 py-3">
                         <select
-                          disabled={isSelf}
+                          disabled={locked}
                           value={u.role}
-                          onChange={(e) =>
-                            void updateAdminUserRbac(u.userId, e.target.value as UserRole, u.active)
-                          }
+                          onChange={(e) => {
+                            const nextRole = e.target.value as UserRole;
+                            if (u.role === UserRole.ADMIN && nextRole !== UserRole.ADMIN) {
+                              setPendingRbacConfirm({
+                                userId: u.userId,
+                                label: `Demote ${u.email} from Admin to ${nextRole}`,
+                                nextRole,
+                                nextActive: u.active,
+                              });
+                            } else {
+                              void updateAdminUserRbac(u.userId, nextRole, u.active);
+                            }
+                          }}
                           className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-semibold disabled:opacity-60"
                         >
                           {Object.values(UserRole).map((r) => (
@@ -257,8 +429,19 @@ export const AdminDashboardPage: React.FC = () => {
                       <td className="px-4 py-3">
                         <button
                           type="button"
-                          disabled={isSelf}
-                          onClick={() => void updateAdminUserRbac(u.userId, u.role, !u.active)}
+                          disabled={locked}
+                          onClick={() => {
+                            if (u.active) {
+                              setPendingRbacConfirm({
+                                userId: u.userId,
+                                label: `Suspend account ${u.email}`,
+                                nextRole: u.role,
+                                nextActive: false,
+                              });
+                            } else {
+                              void updateAdminUserRbac(u.userId, u.role, true);
+                            }
+                          }}
                           className={`px-2.5 py-1 rounded text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
                             u.active
                               ? 'bg-[#ECFDF3] border-[#ABEFC6] text-[#067647]'
@@ -274,6 +457,57 @@ export const AdminDashboardPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {tab === 'emergencies' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display font-bold text-base text-[#0A223C]">
+                Platform Emergency Oversight ({filteredIncidents.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Inspect any incident dossier to override priority, reassign rescue teams, or resolve escalations.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="search"
+                value={incidentSearch}
+                onChange={(e) => setIncidentSearch(e.target.value)}
+                placeholder="Search title, locality, reporter..."
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+              />
+              <select
+                value={incidentStatusFilter}
+                onChange={(e) => setIncidentStatusFilter(e.target.value as 'ALL' | IncidentStatus)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="ALL">All Statuses</option>
+                {Object.values(IncidentStatus).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {filteredIncidents.length === 0 ? (
+            <p className="text-xs text-slate-500 py-6 text-center">
+              No incidents match the selected filters.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredIncidents.map((inc) => (
+                <IncidentCard
+                  key={inc.id}
+                  incident={inc}
+                  distanceKm={haversineKm(userLat, userLon, inc.latitude, inc.longitude)}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 

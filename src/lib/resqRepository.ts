@@ -7,6 +7,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   type UpdateData,
@@ -211,18 +212,35 @@ function randomShortId(prefix: string): string {
   return `${prefix}_${rand}`;
 }
 
+const inFlightProfileEnsure = new Map<string, Promise<UserProfile>>();
+
 export async function ensureUserProfile(): Promise<UserProfile> {
   const user = auth.currentUser;
   if (!user) throw new Error('Not authenticated');
-  const path = `users/${user.uid}`;
-  try {
+
+  const existingPromise = inFlightProfileEnsure.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async (): Promise<UserProfile> => {
+    const path = `users/${user.uid}`;
     const docRef = doc(db, 'users', user.uid);
-    const snap = await getDoc(docRef);
+
+    let snap;
+    try {
+      snap = await getDoc(docRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+
     if (snap.exists()) {
       return mapUserProfile(snap.id, snap.data());
     }
+
+    const emailLower = (user.email || '').trim().toLowerCase();
     const initialRole =
-      user.email === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified
+      emailLower === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified
         ? UserRole.ADMIN
         : UserRole.CITIZEN;
 
@@ -235,18 +253,36 @@ export async function ensureUserProfile(): Promise<UserProfile> {
       active: true,
     };
 
-    await setDoc(docRef, {
-      userId: profile.userId,
-      displayName: profile.displayName,
-      email: profile.email,
-      role: profile.role,
-      active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return profile;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    try {
+      await setDoc(docRef, {
+        userId: profile.userId,
+        displayName: profile.displayName,
+        email: profile.email,
+        role: profile.role,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return profile;
+    } catch (err) {
+      // Recover cleanly if another concurrent tab/listener created the user record first
+      try {
+        const retrySnap = await getDoc(docRef);
+        if (retrySnap.exists()) {
+          return mapUserProfile(retrySnap.id, retrySnap.data());
+        }
+      } catch {
+        // Fall through to structured error reporting
+      }
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  })();
+
+  inFlightProfileEnsure.set(user.uid, task);
+  try {
+    return await task;
+  } finally {
+    inFlightProfileEnsure.delete(user.uid);
   }
 }
 
@@ -522,6 +558,38 @@ export async function submitIncidentOnline(
   }
 }
 
+export async function updateOwnSubmittedIncident(params: {
+  incidentId: string;
+  description: string;
+  affectedPeople: number;
+  severityInfo: string;
+  cancel?: boolean;
+}): Promise<void> {
+  const uid = requireUid();
+  const path = `incidents/${params.incidentId}`;
+  const docRef = doc(db, 'incidents', params.incidentId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists()) throw new Error('Incident record not found.');
+      const data = snap.data();
+      if (data.reporterId !== uid) throw new Error('Only the original reporter can modify this SOS.');
+      if (data.status !== IncidentStatus.SUBMITTED) {
+        throw new Error('Incident can only be edited or cancelled before Authority verification/dispatch.');
+      }
+      tx.update(docRef, {
+        description: params.description.trim().slice(0, 2000),
+        affectedPeople: Math.max(0, Math.min(1_000_000, Math.round(params.affectedPeople))),
+        severityInfo: (params.severityInfo.trim() || 'Standard').slice(0, 200),
+        status: params.cancel ? IncidentStatus.REJECTED : IncidentStatus.SUBMITTED,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function verifyAndDispatchIncident(params: {
   incident: Incident;
   newStatus: IncidentStatus;
@@ -548,58 +616,123 @@ export async function verifyAndDispatchIncident(params: {
   } = params;
   const uid = requireUid();
   const path = `incidents/${incident.id}`;
-  const newAuthUids = Array.from(
-    new Set([
-      ...incident.authorizedUids,
-      ...(incident.reporterId ? [incident.reporterId] : []),
-      ...(team?.leaderUid ? [team.leaderUid] : []),
-    ])
-  ).slice(0, 10);
-
-  const updates: UpdateData<DocumentData> = {
-    status: newStatus,
-    verifiedByAuthority: true,
-    authorizedUids: newAuthUids,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (overridePriority) updates.priorityLevel = overridePriority;
-  if (typeof overrideScore === 'number') {
-    updates.priorityScore = Math.max(0, Math.min(100, Math.round(overrideScore)));
-  }
-  if (overrideReason?.trim()) updates.overrideReason = overrideReason.trim().slice(0, 500);
-  if (team) {
-    updates.assignedTeamId = team.id;
-    updates.assignedTeamName = team.teamName.slice(0, 100);
-    updates.assignedResponderId = team.leaderUid;
-  }
-  if (hospitalId?.trim()) updates.recommendedHospitalId = hospitalId.trim();
-  if (shelterId?.trim()) updates.recommendedShelterId = shelterId.trim();
-  if (mergeDuplicateIntoId?.trim()) updates.possibleDuplicateOfId = mergeDuplicateIntoId.trim();
+  const incRef = doc(db, 'incidents', incident.id);
+  const teamRef = team ? doc(db, 'rescue_teams', team.id) : null;
 
   try {
-    await updateDoc(doc(db, 'incidents', incident.id), updates);
+    let finalAuthorizedUids: string[] = [];
+    let isClosureVerification = false;
+    await runTransaction(db, async (tx) => {
+      const incSnap = await tx.get(incRef);
+      if (!incSnap.exists()) throw new Error('Incident no longer exists.');
+      const current = incSnap.data();
+      const currentStatus = parseIncidentStatus(current.status);
+      isClosureVerification =
+        currentStatus === IncidentStatus.RESOLVED &&
+        newStatus === IncidentStatus.RESOLVED &&
+        (actorProfile.role === UserRole.AUTHORITY || actorProfile.role === UserRole.ADMIN);
 
-    if (team) {
-      await updateDoc(doc(db, 'rescue_teams', team.id), {
-        availabilityStatus: TeamAvailability.DEPLOYED,
-        currentIncidentId: incident.id,
+      if (
+        !isClosureVerification &&
+        actorProfile.role !== UserRole.ADMIN &&
+        (currentStatus === IncidentStatus.RESOLVED ||
+          currentStatus === IncidentStatus.MERGED_DUPLICATE ||
+          currentStatus === IncidentStatus.REJECTED)
+      ) {
+        throw new Error(`Incident is already ${currentStatus} and cannot be modified.`);
+      }
+
+      if (isClosureVerification) {
+        finalAuthorizedUids = Array.isArray(current.authorizedUids) ? current.authorizedUids : [];
+        const closureUpdates: UpdateData<DocumentData> = {
+          verifiedByAuthority: true,
+          updatedAt: serverTimestamp(),
+        };
+        if (overrideReason?.trim()) {
+          closureUpdates.overrideReason = overrideReason.trim().slice(0, 500);
+        }
+        tx.update(incRef, closureUpdates);
+        return;
+      }
+
+      if (team && teamRef) {
+        const teamSnap = await tx.get(teamRef);
+        if (!teamSnap.exists()) throw new Error('Selected rescue team does not exist.');
+        const teamData = teamSnap.data();
+        if (teamData.availabilityStatus === TeamAvailability.OFF_DUTY) {
+          throw new Error(`Team ${team.teamName} is OFF_DUTY and cannot be dispatched.`);
+        }
+        if (
+          teamData.availabilityStatus === TeamAvailability.DEPLOYED &&
+          teamData.currentIncidentId &&
+          teamData.currentIncidentId !== incident.id
+        ) {
+          throw new Error(`Team ${team.teamName} is currently deployed on another active incident.`);
+        }
+      }
+
+      const existingAuth: string[] = Array.isArray(current.authorizedUids)
+        ? current.authorizedUids
+        : [];
+      finalAuthorizedUids = Array.from(
+        new Set([
+          ...existingAuth,
+          ...(current.reporterId ? [String(current.reporterId)] : []),
+          ...(team?.leaderUid ? [team.leaderUid] : []),
+        ])
+      ).slice(0, 10);
+
+      const updates: UpdateData<DocumentData> = {
+        status: newStatus,
+        verifiedByAuthority: true,
+        authorizedUids: finalAuthorizedUids,
         updatedAt: serverTimestamp(),
-      });
-    }
+      };
 
-    const logMsg = [
-      `Status set to ${INCIDENT_STATUS_LABELS[newStatus]}`,
-      team ? `Dispatched ${team.teamName}` : null,
-      overrideReason?.trim() ? `Override: ${overrideReason.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+      if (overridePriority) updates.priorityLevel = overridePriority;
+      if (typeof overrideScore === 'number') {
+        updates.priorityScore = Math.max(0, Math.min(100, Math.round(overrideScore)));
+      }
+      if (overrideReason?.trim()) updates.overrideReason = overrideReason.trim().slice(0, 500);
+      if (team) {
+        updates.assignedTeamId = team.id;
+        updates.assignedTeamName = team.teamName.slice(0, 100);
+        updates.assignedResponderId = team.leaderUid;
+      }
+      if (hospitalId?.trim()) updates.recommendedHospitalId = hospitalId.trim();
+      if (shelterId?.trim()) updates.recommendedShelterId = shelterId.trim();
+      if (mergeDuplicateIntoId?.trim()) updates.possibleDuplicateOfId = mergeDuplicateIntoId.trim();
+
+      tx.update(incRef, updates);
+
+      if (team && teamRef) {
+        tx.update(teamRef, {
+          availabilityStatus: TeamAvailability.DEPLOYED,
+          currentIncidentId: incident.id,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    const logMsg = isClosureVerification
+      ? [
+          'Closure verified by Authority Command',
+          overrideReason?.trim() ? `Note: ${overrideReason.trim()}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : [
+          `Status set to ${INCIDENT_STATUS_LABELS[newStatus]}`,
+          team ? `Dispatched ${team.teamName}` : null,
+          overrideReason?.trim() ? `Override: ${overrideReason.trim()}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
 
     await setDoc(doc(db, 'incidents', incident.id, 'updates', randomShortId('upd')), {
       incidentId: incident.id,
       reporterId: incident.reporterId,
-      authorizedUids: newAuthUids,
+      authorizedUids: finalAuthorizedUids.length > 0 ? finalAuthorizedUids : incident.authorizedUids,
       authorId: uid,
       authorName: actorProfile.displayName.slice(0, 80),
       authorRole: actorProfile.role,
@@ -608,7 +741,13 @@ export async function verifyAndDispatchIncident(params: {
       createdAt: serverTimestamp(),
     });
 
-    await recordAuditLog(actorProfile, `INCIDENT_${newStatus}`, 'INCIDENT', incident.id, logMsg);
+    await recordAuditLog(
+      actorProfile,
+      isClosureVerification ? 'INCIDENT_CLOSURE_VERIFIED' : `INCIDENT_${newStatus}`,
+      'INCIDENT',
+      incident.id,
+      logMsg
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -623,28 +762,43 @@ export async function updateResponderMissionStatus(params: {
   const { incident, newStatus, rescueReport, actorProfile } = params;
   const uid = requireUid();
   const path = `incidents/${incident.id}`;
-  const updates: UpdateData<DocumentData> = {
-    status: newStatus,
-    updatedAt: serverTimestamp(),
-  };
-  if (rescueReport.trim().length > 0) {
-    updates.rescueReport = rescueReport.trim().slice(0, 1000);
-  }
+  const incRef = doc(db, 'incidents', incident.id);
 
   try {
-    await updateDoc(doc(db, 'incidents', incident.id), updates);
-
-    if (newStatus === IncidentStatus.RESOLVED && incident.assignedTeamId) {
-      try {
-        await updateDoc(doc(db, 'rescue_teams', incident.assignedTeamId), {
-          availabilityStatus: TeamAvailability.AVAILABLE,
-          currentIncidentId: deleteField(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Ignore if responder doesn't own team doc
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(incRef);
+      if (!snap.exists()) throw new Error('Incident no longer exists.');
+      const current = snap.data();
+      const currentStatus = parseIncidentStatus(current.status);
+      if (
+        currentStatus !== IncidentStatus.DISPATCHED &&
+        currentStatus !== IncidentStatus.EN_ROUTE &&
+        currentStatus !== IncidentStatus.RESCUE_IN_PROGRESS
+      ) {
+        throw new Error(`Cannot transition incident from ${currentStatus} to ${newStatus}.`);
       }
-    }
+
+      const updates: UpdateData<DocumentData> = {
+        status: newStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (rescueReport.trim().length > 0) {
+        updates.rescueReport = rescueReport.trim().slice(0, 1000);
+      }
+      tx.update(incRef, updates);
+
+      if (newStatus === IncidentStatus.RESOLVED && current.assignedTeamId) {
+        const teamRef = doc(db, 'rescue_teams', String(current.assignedTeamId));
+        const teamSnap = await tx.get(teamRef);
+        if (teamSnap.exists()) {
+          tx.update(teamRef, {
+            availabilityStatus: TeamAvailability.AVAILABLE,
+            currentIncidentId: deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
 
     const updateAuthorizedUids = Array.from(
       new Set([
