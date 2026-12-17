@@ -94,8 +94,25 @@ export default defineConfig({
         type: 'module',
       },
     }),
+    {
+      name: 'disable-vite-client-ws-when-hmr-off',
+      apply: 'serve',
+      enforce: 'post',
+      transform(code, id) {
+        if (
+          id.endsWith('/vite/dist/client/client.mjs') ||
+          id.endsWith('\\vite\\dist\\client\\client.mjs')
+        ) {
+          return code.replace(
+            /const createWebSocketModuleRunnerTransport\s*=\s*\([^)]*\)\s*=>\s*\{/,
+            'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, disconnect() {}, send() {} }); const _unusedCreateWsTransport = (options) => {'
+          );
+        }
+      },
+    },
   ],
   server: {
     hmr: false,
+    ws: false,
   },
 });
