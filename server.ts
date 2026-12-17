@@ -4,6 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { Request, Response, NextFunction, Express } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { cert, getApp, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,8 +16,153 @@ const firebaseConfig = fs.existsSync(firebaseConfigPath)
   ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'))
   : { projectId: '' };
 
-const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId || '';
+const FIREBASE_PROJECT_ID: string =
+  process.env.FIREBASE_PROJECT_ID?.trim() || firebaseConfig.projectId || '';
+const FIREBASE_DATABASE_ID: string =
+  process.env.FIREBASE_DATABASE_ID?.trim() || firebaseConfig.firestoreDatabaseId || '';
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'adarshverma7376@gmail.com',
+  'adarshverma7377@gmail.com',
+]);
 const PORT = Number(process.env.PORT || 3000);
+
+export interface ResolvedAdminCredentials {
+  enabled: boolean;
+  reason?: string;
+  serviceAccount?: ServiceAccount & { project_id?: string };
+}
+
+function parseServiceAccountJson(raw: string): (ServiceAccount & { project_id?: string }) | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let jsonText = trimmed;
+  if (!trimmed.startsWith('{')) {
+    try {
+      jsonText = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    if (
+      typeof parsed.client_email === 'string' &&
+      typeof parsed.private_key === 'string' &&
+      parsed.client_email.includes('@') &&
+      parsed.private_key.includes('BEGIN PRIVATE KEY')
+    ) {
+      return {
+        projectId: typeof parsed.project_id === 'string' ? parsed.project_id.trim() : undefined,
+        project_id: typeof parsed.project_id === 'string' ? parsed.project_id.trim() : undefined,
+        clientEmail: parsed.client_email.trim(),
+        privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAdminCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+  expectedProjectId: string = FIREBASE_PROJECT_ID
+): ResolvedAdminCredentials {
+  let candidate: (ServiceAccount & { project_id?: string }) | null;
+
+  if (env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()) {
+    candidate = parseServiceAccountJson(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+    if (!candidate) {
+      return {
+        enabled: false,
+        reason: 'FIREBASE_SERVICE_ACCOUNT_JSON is malformed or missing client_email / private_key.',
+      };
+    }
+  } else if (env.FIREBASE_CLIENT_EMAIL?.trim() || env.FIREBASE_PRIVATE_KEY?.trim()) {
+    const clientEmail = env.FIREBASE_CLIENT_EMAIL?.trim() || '';
+    const privateKey = (env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+    if (!clientEmail.includes('@') || !privateKey.includes('BEGIN PRIVATE KEY')) {
+      return {
+        enabled: false,
+        reason: 'FIREBASE_CLIENT_EMAIL or FIREBASE_PRIVATE_KEY is incomplete or invalid.',
+      };
+    }
+    candidate = {
+      projectId: env.FIREBASE_PROJECT_ID?.trim() || expectedProjectId || undefined,
+      project_id: env.FIREBASE_PROJECT_ID?.trim() || expectedProjectId || undefined,
+      clientEmail,
+      privateKey,
+    };
+  } else if (env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+    const credPath = env.GOOGLE_APPLICATION_CREDENTIALS.trim();
+    if (!fs.existsSync(credPath)) {
+      return {
+        enabled: false,
+        reason: 'GOOGLE_APPLICATION_CREDENTIALS points to a missing file.',
+      };
+    }
+    candidate = parseServiceAccountJson(fs.readFileSync(credPath, 'utf8'));
+    if (!candidate) {
+      return {
+        enabled: false,
+        reason: 'GOOGLE_APPLICATION_CREDENTIALS file is not a valid Firebase service-account JSON.',
+      };
+    }
+  } else {
+    return {
+      enabled: false,
+      reason:
+        'Firebase Admin SDK credentials are not configured. Set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY, or GOOGLE_APPLICATION_CREDENTIALS.',
+    };
+  }
+
+  const credProjectId = candidate.projectId || candidate.project_id || '';
+  if (expectedProjectId && credProjectId && credProjectId !== expectedProjectId) {
+    return {
+      enabled: false,
+      reason: `Service account project_id (${credProjectId}) does not match configured Firebase projectId (${expectedProjectId}).`,
+    };
+  }
+
+  return {
+    enabled: true,
+    serviceAccount: candidate,
+  };
+}
+
+function getAdminApp() {
+  if (getApps().length) {
+    return getApp();
+  }
+  const resolved = resolveAdminCredentials();
+  if (!resolved.enabled || !resolved.serviceAccount) {
+    const err = new Error(
+      resolved.reason ||
+        'Firebase Admin SDK provisioning is disabled until valid production credentials are configured.'
+    ) as Error & { code?: string };
+    err.code = 'FIREBASE_ADMIN_NOT_CONFIGURED';
+    throw err;
+  }
+  return initializeApp({
+    credential: cert(resolved.serviceAccount),
+    ...(FIREBASE_PROJECT_ID ? { projectId: FIREBASE_PROJECT_ID } : {}),
+  });
+}
+
+function getAdminAuth() {
+  return getAuth(getAdminApp());
+}
+
+function getAdminDb() {
+  const adminApp = getAdminApp();
+  return FIREBASE_DATABASE_ID && FIREBASE_DATABASE_ID !== '(default)'
+    ? getFirestore(adminApp, FIREBASE_DATABASE_ID)
+    : getFirestore(appOrDefault(adminApp));
+}
+
+function appOrDefault<T>(val: T): T {
+  return val;
+}
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const MAX_BASE64_LENGTH = 450_000;
@@ -242,10 +390,62 @@ const faceMatchSchema = {
   required: ['similarityScore', 'visualComparisonNotes'],
 };
 
+export interface AdminUserLookupResult {
+  role: string;
+  active: boolean;
+}
+
+export interface AdminCreateUserParams {
+  displayName: string;
+  email: string;
+  role: 'CITIZEN' | 'RESPONDER' | 'AUTHORITY';
+  department?: string;
+  region?: string;
+  phone?: string;
+  password?: string;
+  actor: {
+    uid: string;
+    email: string;
+    role: string;
+  };
+}
+
+export interface AdminCreateUserResponse {
+  user: {
+    id: string;
+    userId: string;
+    displayName: string;
+    email: string;
+    phone?: string | null;
+    role: 'CITIZEN' | 'RESPONDER' | 'AUTHORITY';
+    department?: string | null;
+    region?: string | null;
+    active: boolean;
+  };
+  passwordSetupLink?: string;
+}
+
 export interface CreateAppOptions {
   verifyToken?: (token: string) => Promise<VerifiedFirebaseUser>;
+  getUserProfileForAuth?: (uid: string) => Promise<AdminUserLookupResult | null>;
+  adminCreateUserHandler?: (params: AdminCreateUserParams) => Promise<AdminCreateUserResponse>;
+  adminProvisioningEnabled?: boolean;
   includeViteOrStatic?: boolean;
   rateLimitOverride?: number;
+}
+
+function isAdminIamError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  const code = String((err as { code?: unknown })?.code ?? '').toLowerCase();
+  return (
+    msg.includes('permission_denied') ||
+    msg.includes('insufficient permission') ||
+    msg.includes('could not load the default credentials') ||
+    msg.includes('caller does not have permission') ||
+    msg.includes('identitytoolkit.googleapis.com') ||
+    code.includes('permission-denied') ||
+    code.includes('auth/insufficient-permission')
+  );
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
@@ -305,6 +505,179 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     }
   }
 
+  const lookupUserProfileForAuth =
+    options.getUserProfileForAuth ??
+    (async (uid: string): Promise<AdminUserLookupResult | null> => {
+      const snap = await getAdminDb().collection('users').doc(uid).get();
+      if (!snap.exists) return null;
+      const data = snap.data() ?? {};
+      return {
+        role: String(data.role ?? 'CITIZEN'),
+        active: data.active !== false,
+      };
+    });
+
+  const isAdminProvisioningAvailable = (): boolean => {
+    if (options.adminCreateUserHandler) return true;
+    if (typeof options.adminProvisioningEnabled === 'boolean') {
+      return options.adminProvisioningEnabled;
+    }
+    return resolveAdminCredentials().enabled;
+  };
+
+  async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!options.getUserProfileForAuth && !isAdminProvisioningAvailable()) {
+      const credStatus = resolveAdminCredentials();
+      res.status(503).json({
+        error:
+          credStatus.reason ||
+          'Firebase Admin SDK provisioning is disabled until valid production credentials are configured.',
+        code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+      });
+      return;
+    }
+    try {
+      const profile = await lookupUserProfileForAuth(req.user.uid);
+      if (profile) {
+        if (!profile.active) {
+          res.status(403).json({ error: 'Account is suspended and cannot access admin operations.' });
+          return;
+        }
+        if (profile.role !== 'ADMIN') {
+          res.status(403).json({ error: 'Administrator privileges required.' });
+          return;
+        }
+        next();
+        return;
+      }
+
+      const emailLower = (req.user.email || '').trim().toLowerCase();
+      if (req.user.email_verified === true && BOOTSTRAPPED_ADMIN_EMAILS.has(emailLower)) {
+        next();
+        return;
+      }
+
+      res.status(403).json({ error: 'Administrator privileges required.' });
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === 'FIREBASE_ADMIN_NOT_CONFIGURED') {
+        res.status(503).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Firebase Admin SDK provisioning is disabled until valid production credentials are configured.',
+          code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (isAdminIamError(err)) {
+        res.status(503).json({
+          error:
+            'Firebase Admin SDK lacks IAM permissions (roles/datastore.user, roles/firebaseauth.admin) on this project.',
+          code: 'FIREBASE_ADMIN_IAM_REQUIRED',
+        });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to verify administrator privileges.' });
+    }
+  }
+
+  const defaultAdminCreateUser = async (
+    params: AdminCreateUserParams
+  ): Promise<AdminCreateUserResponse> => {
+    const adminAuth = getAdminAuth();
+    const adminDb = getAdminDb();
+
+    try {
+      await adminAuth.getUserByEmail(params.email);
+      const conflictErr = new Error('An account with this email already exists.') as Error & {
+        status?: number;
+      };
+      conflictErr.status = 409;
+      throw conflictErr;
+    } catch (err) {
+      const code = String((err as { code?: unknown })?.code ?? '');
+      if ((err as { status?: number })?.status === 409) {
+        throw err;
+      }
+      if (code !== 'auth/user-not-found') {
+        throw err;
+      }
+    }
+
+    const authRecord = await adminAuth.createUser({
+      email: params.email,
+      displayName: params.displayName,
+      emailVerified: true,
+      ...(params.password ? { password: params.password } : {}),
+    });
+
+    const userRef = adminDb.collection('users').doc(authRecord.uid);
+    const auditRef = adminDb.collection('audit_logs').doc();
+    const userPayload: Record<string, unknown> = {
+      userId: authRecord.uid,
+      displayName: params.displayName,
+      email: params.email,
+      role: params.role,
+      active: true,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (params.phone) userPayload.phone = params.phone;
+    if (params.department) userPayload.department = params.department;
+    if (params.region) userPayload.region = params.region;
+
+    try {
+      const batch = adminDb.batch();
+      batch.create(userRef, userPayload);
+      batch.create(auditRef, {
+        actorId: params.actor.uid,
+        actorEmail: params.actor.email,
+        actorRole: params.actor.role,
+        action: 'ADMIN_CREATE_USER',
+        targetType: 'USER',
+        targetId: authRecord.uid,
+        details: `Provisioned ${params.role} account for ${params.email}${
+          params.department ? ` (${params.department}${params.region ? ` · ${params.region}` : ''})` : ''
+        }`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (err) {
+      await adminAuth.deleteUser(authRecord.uid).catch(() => undefined);
+      throw err;
+    }
+
+    let passwordSetupLink: string | undefined;
+    if (!params.password) {
+      try {
+        passwordSetupLink = await adminAuth.generatePasswordResetLink(params.email);
+      } catch {
+        // User record and Firestore profile remain valid even if reset link generation is unavailable
+      }
+    }
+
+    return {
+      user: {
+        id: authRecord.uid,
+        userId: authRecord.uid,
+        displayName: params.displayName,
+        email: params.email,
+        phone: params.phone ?? null,
+        role: params.role,
+        department: params.department ?? null,
+        region: params.region ?? null,
+        active: true,
+      },
+      ...(passwordSetupLink ? { passwordSetupLink } : {}),
+    };
+  };
+
+  const executeAdminCreateUser = options.adminCreateUserHandler ?? defaultAdminCreateUser;
+
   const contactSubmissions: Array<{
     id: string;
     name: string;
@@ -316,10 +689,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
   }> = [];
 
   app.get('/api/health', (_req, res) => {
+    const adminCreds = resolveAdminCredentials();
     res.json({
       status: 'ok',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      adminProvisioningEnabled: adminCreds.enabled,
       projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIREBASE_DATABASE_ID || '(default)',
       timestamp: new Date().toISOString(),
     });
   });
@@ -360,6 +736,109 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       message: 'Your inquiry has been logged for the ResQAI operations team.',
     });
   });
+
+  app.post(
+    '/api/admin/users',
+    requireAuth,
+    requireAdmin,
+    rateLimit(20, 60_000),
+    async (req: AuthedRequest, res) => {
+      const { displayName, email, role, department, region, phone, password } = req.body ?? {};
+      const cleanName = typeof displayName === 'string' ? displayName.trim() : '';
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const cleanRole = typeof role === 'string' ? role.trim().toUpperCase() : '';
+      const cleanDept = typeof department === 'string' ? department.trim() : '';
+      const cleanRegion = typeof region === 'string' ? region.trim() : '';
+      const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
+      const cleanPassword = typeof password === 'string' ? password : '';
+
+      if (cleanName.length < 2 || cleanName.length > 80) {
+        res.status(400).json({ error: 'Full name must be between 2 and 80 characters.' });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 120) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      if (!['CITIZEN', 'RESPONDER', 'AUTHORITY'].includes(cleanRole)) {
+        res.status(400).json({ error: 'Role must be CITIZEN, RESPONDER, or AUTHORITY.' });
+        return;
+      }
+      if (
+        (cleanRole === 'RESPONDER' || cleanRole === 'AUTHORITY') &&
+        (cleanDept.length < 2 || cleanRegion.length < 2)
+      ) {
+        res.status(400).json({
+          error: 'Department and region are required when provisioning Responder or Authority accounts.',
+        });
+        return;
+      }
+      if (cleanDept.length > 80 || cleanRegion.length > 80 || cleanPhone.length > 30) {
+        res.status(400).json({ error: 'Department, region, or phone exceeds maximum length.' });
+        return;
+      }
+      if (cleanPassword.length > 0 && (cleanPassword.length < 8 || cleanPassword.length > 128)) {
+        res.status(400).json({ error: 'Temporary password must be between 8 and 128 characters.' });
+        return;
+      }
+
+      try {
+        if (!isAdminProvisioningAvailable()) {
+          const credStatus = resolveAdminCredentials();
+          res.status(503).json({
+            error:
+              credStatus.reason ||
+              'Firebase Admin SDK provisioning is disabled until valid production credentials are configured.',
+            code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+          });
+          return;
+        }
+        const result = await executeAdminCreateUser({
+          displayName: cleanName,
+          email: cleanEmail,
+          role: cleanRole as 'CITIZEN' | 'RESPONDER' | 'AUTHORITY',
+          ...(cleanDept ? { department: cleanDept } : {}),
+          ...(cleanRegion ? { region: cleanRegion } : {}),
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          ...(cleanPassword ? { password: cleanPassword } : {}),
+          actor: {
+            uid: req.user!.uid,
+            email: req.user!.email || 'admin@resqai.app',
+            role: 'ADMIN',
+          },
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        const code = String((err as { code?: unknown })?.code ?? '');
+        if (code === 'FIREBASE_ADMIN_NOT_CONFIGURED') {
+          res.status(503).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Firebase Admin SDK provisioning is disabled until valid production credentials are configured.',
+            code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+          });
+          return;
+        }
+        if (status === 409 || code === 'auth/email-already-exists') {
+          res.status(409).json({ error: 'An account with this email already exists.' });
+          return;
+        }
+        if (isAdminIamError(err)) {
+          res.status(503).json({
+            error:
+              'Firebase Admin SDK lacks IAM permissions (roles/firebaseauth.admin and roles/datastore.user) on this Firebase project.',
+            code: 'FIREBASE_ADMIN_IAM_REQUIRED',
+          });
+          return;
+        }
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to create user account.',
+        });
+      }
+    }
+  );
 
   app.post(
     '/api/ai/analyze-incident',
@@ -730,6 +1209,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
       res.end();
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
   });
 
   if (includeViteOrStatic) {

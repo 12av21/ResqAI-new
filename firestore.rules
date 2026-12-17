@@ -29,7 +29,8 @@ service cloud.firestore {
              'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
              'email' in request.auth.token &&
-             request.auth.token.email.lower() == 'adarshverma7376@gmail.com';
+             (request.auth.token.email.lower() == 'adarshverma7376@gmail.com' ||
+              request.auth.token.email.lower() == 'adarshverma7377@gmail.com');
     }
 
     function hasRole(allowedRoles) {
@@ -66,6 +67,8 @@ service cloud.firestore {
              data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
              (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
              data.role in ['CITIZEN', 'RESPONDER', 'AUTHORITY', 'ADMIN'] &&
+             (!('department' in data) || data.department == null || (data.department is string && data.department.size() <= 80)) &&
+             (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 80)) &&
              data.active is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -224,7 +227,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().email == existing().email &&
                        incoming().createdAt == existing().createdAt && (
-                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'active', 'updatedAt'])) ||
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'department', 'region', 'active', 'updatedAt'])) ||
                          (request.auth.uid == userId &&
                           isActiveAccount() &&
                           incoming().role == existing().role &&

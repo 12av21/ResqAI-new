@@ -1,15 +1,17 @@
-# ResQAI Deployment Guide
+# ResQAI Render & Firebase Deployment Guide
 
 ## 1. Prerequisites
 
-- Node.js 20+ and npm
-- Firebase project (`gen-lang-client-0158654713`) with Firestore database `ai-studio-resqainew-d2ba1536-69e1-4110-bd04-6e3190a02c1f` and Google Sign-In enabled
-- Optional: `GEMINI_API_KEY` configured in your hosting environment for live Gemini triage, risk prediction, streaming survival guidance, and vision comparison
+- Node.js 20+ (Node 22 configured in `render.yaml`) and npm (`package-lock.json` committed for `npm ci`)
+- Firebase project `gen-lang-client-0158654713` with Firestore database `ai-studio-resqainew-d2ba1536-69e1-4110-bd04-6e3190a02c1f`
+- Firebase Authentication providers enabled in Firebase Console: **Google** and **Email/Password**
+- Optional: `GEMINI_API_KEY` for live Gemini incident triage, risk prediction, streaming guidance, and missing-person comparison
+- Production Firebase service-account credentials for `gen-lang-client-0158654713` stored in Render Secrets to enable Admin SDK user provisioning (`POST /api/admin/users`)
 
 ## 2. Production Build & Verification
 
 ```bash
-npm install
+npm ci
 npx tsc --noEmit
 npm run lint
 npm test
@@ -18,21 +20,19 @@ npm run build
 
 `npm run build` outputs the compiled PWA frontend bundle (including Workbox service worker and `manifest.webmanifest`) into `dist/`.
 
-## 3. Starting the Production Server
+## 3. Render Web Service Settings
 
-```bash
-NODE_ENV=production PORT=3000 npm run start
-```
+`render.yaml` defines these exact production settings:
 
-Express (`server.ts`) serves both the `/api/*` endpoints and the SPA from `dist/`. Verify server readiness via:
+- **Runtime**: Node
+- **Build Command**: `npm ci && npm run build`
+- **Start Command**: `npm start` (`NODE_ENV=production tsx server.ts`)
+- **Health Check Path**: `/api/health`
+- **Server Binding**: Express binds `0.0.0.0` on `process.env.PORT || 3000`, serves `/api/*`, returns `404` JSON for unknown `/api/*` paths, serves `dist/` statically in production, and falls back to `dist/index.html` for SPA routes.
 
-```bash
-curl http://localhost:3000/api/health
-```
+## 4. Deploying Reviewed Firestore Rules & Indexes
 
-## 4. Deploying Firestore Rules & Indexes
-
-When updating `firestore.rules` or `firestore.indexes.json`:
+Review `firestore.rules` carefully before deploying, then run:
 
 ```bash
 firebase deploy --only firestore:rules,firestore:indexes --project gen-lang-client-0158654713
@@ -40,4 +40,4 @@ firebase deploy --only firestore:rules,firestore:indexes --project gen-lang-clie
 
 ## 5. Firebase Authorized Domains Checklist
 
-In the Firebase Console -> Authentication -> Settings -> Authorized domains, ensure your production domain (e.g., Cloud Run URL or custom domain) is listed so Google Sign-In popups succeed without `auth/unauthorized-domain`.
+In **Firebase Console → Authentication → Settings → Authorized domains**, add your public Render domain (for example, `resqai-web.onrender.com` and any custom domain) so Google Sign-In popups succeed without `auth/unauthorized-domain`.

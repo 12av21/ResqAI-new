@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: resqai-web
+    runtime: node
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: FIREBASE_PROJECT_ID
+        value: gen-lang-client-0158654713
+      - key: FIREBASE_DATABASE_ID
+        value: ai-studio-resqainew-d2ba1536-69e1-4110-bd04-6e3190a02c1f
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

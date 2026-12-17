@@ -1,5 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
 import {
   enqueueOfflineSos,
@@ -156,6 +165,23 @@ interface ResQContextValue {
   authBusy: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<UserProfile | null>;
+  signUpWithEmail: (params: {
+    displayName: string;
+    email: string;
+    password: string;
+    phone?: string;
+  }) => Promise<UserProfile | null>;
+  signInWithEmail: (email: string, password: string) => Promise<UserProfile | null>;
+  sendPasswordReset: (email: string) => Promise<boolean>;
+  adminCreateUser: (params: {
+    displayName: string;
+    email: string;
+    role: UserRole;
+    department?: string;
+    region?: string;
+    phone?: string;
+    password?: string;
+  }) => Promise<{ user: UserProfile; passwordSetupLink?: string }>;
   signOutUser: () => Promise<void>;
   submitSosReport: (input: SosFormSubmission) => Promise<SosSubmissionOutcome>;
   syncOfflineQueueNow: () => Promise<number>;
@@ -324,6 +350,7 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const syncLockRef = useRef(false);
   const lastNotifiedIdsRef = useRef<Set<string>>(new Set());
+  const pendingSignupMetaRef = useRef<{ displayName: string; phone: string | null } | null>(null);
 
   const showToast = useCallback((text: string, tone: ToastBanner['tone'] = 'info') => {
     setToast({ id: String(Date.now()), text, tone });
@@ -382,7 +409,7 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      void ensureUserProfile()
+      void ensureUserProfile(pendingSignupMetaRef.current ?? undefined)
         .then((prof) => {
           setUserProfile(prof);
           void saveCacheSnapshot(`user_profile_${prof.userId}`, prof);
@@ -533,6 +560,32 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (Number.isFinite(lon)) setUserLon(Math.max(-180, Math.min(180, lon)));
   }, []);
 
+  const formatAuthError = (err: unknown, fallback: string): string => {
+    const code = (err as { code?: string })?.code ?? '';
+    switch (code) {
+      case 'auth/email-already-in-use':
+        return 'An account with this email already exists. Please sign in or reset your password.';
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return 'Invalid email or password. Please verify your credentials.';
+      case 'auth/weak-password':
+        return 'Password must be at least 6 characters long.';
+      case 'auth/invalid-email':
+        return 'Please enter a valid email address.';
+      case 'auth/network-request-failed':
+        return 'Network error reaching authentication service. Check your connection and retry.';
+      case 'auth/too-many-requests':
+        return 'Too many attempts. Please wait briefly before trying again.';
+      case 'auth/user-disabled':
+        return 'This account has been disabled by an administrator.';
+      case 'auth/operation-not-allowed':
+        return 'Email/Password sign-in is not enabled on this Firebase project yet. Enable it in Firebase Console → Authentication → Sign-in method, or use Google Sign-In.';
+      default:
+        return err instanceof Error ? err.message : fallback;
+    }
+  };
+
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     setAuthBusy(true);
     setAuthError(null);
@@ -543,7 +596,7 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
       showToast(`Signed in as ${profile.displayName} (${profile.role})`, 'success');
       return profile;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      const msg = formatAuthError(err, 'Google Sign-In failed.');
       setAuthError(msg);
       showToast(msg, 'error');
       return null;
@@ -552,9 +605,161 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [showToast]);
 
+  const signUpWithEmail = useCallback(
+    async (params: {
+      displayName: string;
+      email: string;
+      password: string;
+      phone?: string;
+    }): Promise<UserProfile | null> => {
+      const cleanName = params.displayName.trim().slice(0, 80);
+      const cleanEmail = params.email.trim();
+      const cleanPhone = params.phone?.trim() ? params.phone.trim().slice(0, 30) : null;
+      if (cleanName.length < 2) {
+        const msg = 'Full name must be at least 2 characters.';
+        setAuthError(msg);
+        return null;
+      }
+      if (!cleanEmail.includes('@')) {
+        const msg = 'Please enter a valid email address.';
+        setAuthError(msg);
+        return null;
+      }
+      if (params.password.length < 6) {
+        const msg = 'Password must be at least 6 characters.';
+        setAuthError(msg);
+        return null;
+      }
+
+      setAuthBusy(true);
+      setAuthError(null);
+      pendingSignupMetaRef.current = { displayName: cleanName, phone: cleanPhone };
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+        await updateProfile(cred.user, { displayName: cleanName });
+        const profile = await ensureUserProfile({
+          displayName: cleanName,
+          phone: cleanPhone,
+        });
+        setUserProfile(profile);
+        void saveCacheSnapshot(`user_profile_${profile.userId}`, profile);
+        showToast(`Account created as ${profile.displayName} (${profile.role})`, 'success');
+        return profile;
+      } catch (err) {
+        const msg = formatAuthError(err, 'Registration failed.');
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return null;
+      } finally {
+        pendingSignupMetaRef.current = null;
+        setAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<UserProfile | null> => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        await signInWithEmailAndPassword(auth, email.trim(), password);
+        const profile = await ensureUserProfile();
+        setUserProfile(profile);
+        void saveCacheSnapshot(`user_profile_${profile.userId}`, profile);
+        if (!profile.active) {
+          const msg = `Account ${profile.email} is suspended by an administrator.`;
+          setAuthError(msg);
+          showToast(msg, 'error');
+        } else {
+          showToast(`Signed in as ${profile.displayName} (${profile.role})`, 'success');
+        }
+        return profile;
+      } catch (err) {
+        const msg = formatAuthError(err, 'Email sign-in failed.');
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return null;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const sendPasswordReset = useCallback(
+    async (email: string): Promise<boolean> => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail.includes('@')) {
+        const msg = 'Enter a valid email address to receive a password reset link.';
+        setAuthError(msg);
+        return false;
+      }
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        showToast(`Password reset instructions sent to ${cleanEmail}.`, 'success');
+        return true;
+      } catch (err) {
+        const msg = formatAuthError(err, 'Failed to send password reset email.');
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return false;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const adminCreateUser = useCallback(
+    async (params: {
+      displayName: string;
+      email: string;
+      role: UserRole;
+      department?: string;
+      region?: string;
+      phone?: string;
+      password?: string;
+    }): Promise<{ user: UserProfile; passwordSetupLink?: string }> => {
+      const user = auth.currentUser;
+      if (!user) throw new Error('Admin authentication required.');
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(params),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        user?: UserProfile;
+        passwordSetupLink?: string;
+      };
+      if (!resp.ok || !data.user) {
+        throw new Error(data.error || `Failed to create user (HTTP ${resp.status})`);
+      }
+      showToast(`Created ${data.user.role} account for ${data.user.email}.`, 'success');
+      return { user: data.user, passwordSetupLink: data.passwordSetupLink };
+    },
+    [showToast]
+  );
+
   const signOutUser = useCallback(async () => {
     await signOut(auth);
+    setUserProfile(null);
     setAdminPreviewRole(null);
+    setMyIncidents([]);
+    setAssignedIncidents([]);
+    setAllIncidents([]);
+    setAllUsers([]);
+    setAuditLogs([]);
+    setSafetyContacts([]);
+    setOfflineQueue([]);
+    setAuthError(null);
     showToast('Signed out of ResQAI.', 'info');
   }, [showToast]);
 
@@ -1321,6 +1526,10 @@ export const ResQProvider: React.FC<{ children: React.ReactNode }> = ({ children
     authBusy,
     authError,
     signInWithGoogle,
+    signUpWithEmail,
+    signInWithEmail,
+    sendPasswordReset,
+    adminCreateUser,
     signOutUser,
     submitSosReport,
     syncOfflineQueueNow,

@@ -70,12 +70,20 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                 Open Console
               </Link>
             ) : (
-              <Link
-                to="/login"
-                className="px-4 py-2 rounded-lg bg-[#D92D20] text-white text-sm font-semibold hover:bg-[#B42318] transition-colors whitespace-nowrap"
-              >
-                Sign In
-              </Link>
+              <div className="flex items-center gap-2">
+                <Link
+                  to="/signup"
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 text-[#0A223C] text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  Sign Up
+                </Link>
+                <Link
+                  to="/login"
+                  className="px-4 py-2 rounded-lg bg-[#D92D20] text-white text-sm font-semibold hover:bg-[#B42318] transition-colors whitespace-nowrap"
+                >
+                  Sign In
+                </Link>
+              </div>
             )}
           </div>
 
@@ -112,8 +120,17 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                 onClick={() => setMobileMenuOpen(false)}
                 className="flex-1 text-center px-4 py-2.5 rounded-lg bg-[#D92D20] text-white text-sm font-semibold"
               >
-                {firebaseUser ? 'Open Console' : 'Sign In with Google'}
+                {firebaseUser ? 'Open Console' : 'Sign In'}
               </Link>
+              {!firebaseUser && (
+                <Link
+                  to="/signup"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex-1 text-center px-4 py-2.5 rounded-lg border border-slate-300 text-[#0A223C] text-sm font-semibold"
+                >
+                  Sign Up
+                </Link>
+              )}
             </div>
           </div>
         )}

@@ -9,6 +9,7 @@ import { HowItWorksPage } from './pages/public/HowItWorksPage';
 import { PreparednessPage } from './pages/public/PreparednessPage';
 import { ContactPage } from './pages/public/ContactPage';
 import { LoginPage } from './pages/public/LoginPage';
+import { SignupPage } from './pages/public/SignupPage';
 import { PrivacyPolicyPage } from './pages/public/PrivacyPolicyPage';
 import { CitizenDashboardPage } from './pages/app/CitizenDashboardPage';
 import { ResponderDashboardPage } from './pages/app/ResponderDashboardPage';
@@ -83,6 +84,7 @@ export function App() {
         <Route path="/preparedness" element={<PreparednessPage />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
         <Route path="/privacy" element={<PrivacyPolicyPage />} />
 
         {/* Authenticated Role Workspaces */}

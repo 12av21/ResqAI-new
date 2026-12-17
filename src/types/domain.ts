@@ -157,6 +157,8 @@ export interface UserProfile {
   email: string;
   phone?: string | null;
   role: UserRole;
+  department?: string | null;
+  region?: string | null;
   active: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

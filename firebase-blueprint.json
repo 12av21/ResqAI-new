@@ -8,8 +8,10 @@
         "userId": { "type": "string", "description": "Firebase Auth UID" },
         "displayName": { "type": "string" },
         "email": { "type": "string", "format": "email" },
-        "phone": { "type": "string" },
+        "phone": { "type": "string", "maxLength": 30 },
         "role": { "type": "string", "enum": ["CITIZEN", "RESPONDER", "AUTHORITY", "ADMIN"] },
+        "department": { "type": "string", "maxLength": 80 },
+        "region": { "type": "string", "maxLength": 80 },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()" }

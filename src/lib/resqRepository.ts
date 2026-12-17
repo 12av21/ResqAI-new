@@ -40,7 +40,10 @@ import {
   UserRole,
 } from '../types/domain';
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'adarshverma7376@gmail.com';
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'adarshverma7376@gmail.com',
+  'adarshverma7377@gmail.com',
+]);
 
 function requireUid(): string {
   const uid = auth.currentUser?.uid;
@@ -58,6 +61,8 @@ function mapUserProfile(id: string, data: DocumentData): UserProfile {
     email: String(data.email ?? ''),
     phone: data.phone ? String(data.phone) : null,
     role: parseUserRole(data.role),
+    department: data.department ? String(data.department) : null,
+    region: data.region ? String(data.region) : null,
     active: data.active !== false,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
@@ -214,7 +219,10 @@ function randomShortId(prefix: string): string {
 
 const inFlightProfileEnsure = new Map<string, Promise<UserProfile>>();
 
-export async function ensureUserProfile(): Promise<UserProfile> {
+export async function ensureUserProfile(overrides?: {
+  displayName?: string;
+  phone?: string | null;
+}): Promise<UserProfile> {
   const user = auth.currentUser;
   if (!user) throw new Error('Not authenticated');
 
@@ -240,21 +248,33 @@ export async function ensureUserProfile(): Promise<UserProfile> {
 
     const emailLower = (user.email || '').trim().toLowerCase();
     const initialRole =
-      emailLower === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified
+      BOOTSTRAPPED_ADMIN_EMAILS.has(emailLower) && user.emailVerified
         ? UserRole.ADMIN
         : UserRole.CITIZEN;
+
+    const cleanName = (
+      overrides?.displayName?.trim() ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'ResQAI User'
+    ).slice(0, 80);
+
+    const cleanPhone = overrides?.phone?.trim()
+      ? overrides.phone.trim().slice(0, 30)
+      : null;
 
     const profile: UserProfile = {
       id: user.uid,
       userId: user.uid,
-      displayName: (user.displayName || user.email?.split('@')[0] || 'ResQAI User').slice(0, 80),
+      displayName: cleanName,
       email: (user.email || 'user@resqai.app').slice(0, 120),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
       role: initialRole,
       active: true,
     };
 
     try {
-      await setDoc(docRef, {
+      const payload: Record<string, unknown> = {
         userId: profile.userId,
         displayName: profile.displayName,
         email: profile.email,
@@ -262,7 +282,11 @@ export async function ensureUserProfile(): Promise<UserProfile> {
         active: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanPhone) {
+        payload.phone = cleanPhone;
+      }
+      await setDoc(docRef, payload);
       return profile;
     } catch (err) {
       // Recover cleanly if another concurrent tab/listener created the user record first

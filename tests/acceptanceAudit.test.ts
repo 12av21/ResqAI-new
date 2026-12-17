@@ -117,12 +117,15 @@ describe('Acceptance Audit — Security Rules, Concurrency, Offline Queue & AI R
 
     // Admin bootstrap & self-role lock
     expect(rules).toContain("request.auth.token.email.lower() == 'adarshverma7376@gmail.com'");
+    expect(rules).toContain("request.auth.token.email.lower() == 'adarshverma7377@gmail.com'");
+    expect(rules).toContain("(!('department' in data)");
+    expect(rules).toContain("(!('region' in data)");
     expect(rules).toContain('incoming().role == existing().role');
     expect(rules).toContain('incoming().active == existing().active');
     expect(rules).toContain('userId != request.auth.uid');
   });
 
-  it('Task 1 & 2: ensureUserProfile deduplicates simultaneous auth callbacks and recovers cleanly from create races', async () => {
+  it('Task 1 & 2: ensureUserProfile deduplicates simultaneous auth callbacks, applies signup metadata, and preserves existing profiles', async () => {
     vi.resetModules();
     const mockAuth: { currentUser: any } = {
       currentUser: {
@@ -134,7 +137,12 @@ describe('Acceptance Audit — Security Rules, Concurrency, Offline Queue & AI R
       },
     };
     const setDocMock = vi.fn(async () => undefined);
-    const getDocMock = vi.fn(async () => ({ exists: () => false, id: 'admin_race_uid', data: () => ({}) }));
+    let existingDoc: Record<string, any> | null = null;
+    const getDocMock = vi.fn(async () => ({
+      exists: () => Boolean(existingDoc),
+      id: mockAuth.currentUser.uid,
+      data: () => existingDoc ?? {},
+    }));
 
     vi.doMock('firebase/firestore', async () => {
       const actual = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore');
@@ -168,15 +176,33 @@ describe('Acceptance Audit — Security Rules, Concurrency, Offline Queue & AI R
     expect(getDocMock).toHaveBeenCalledTimes(1);
     expect(setDocMock).toHaveBeenCalledTimes(1);
 
-    // Non-bootstrapped user always gets CITIZEN role
+    // Non-bootstrapped signup user always gets CITIZEN role and honors explicit displayName/phone
     mockAuth.currentUser = {
       uid: 'citizen_1',
       email: 'citizen@example.com',
-      emailVerified: true,
-      displayName: 'Citizen One',
+      emailVerified: false,
+      displayName: null,
     };
-    const citizen = await repo.ensureUserProfile();
+    const citizen = await repo.ensureUserProfile({ displayName: 'Citizen One', phone: '+1-555-0190' });
     expect(citizen.role).toBe(UserRole.CITIZEN);
+    expect(citizen.displayName).toBe('Citizen One');
+    expect(citizen.phone).toBe('+1-555-0190');
+
+    // Existing profile in Firestore must never be overwritten by ensureUserProfile
+    setDocMock.mockClear();
+    existingDoc = {
+      userId: 'citizen_1',
+      displayName: 'Citizen One',
+      email: 'citizen@example.com',
+      role: UserRole.RESPONDER,
+      department: 'Medical Team',
+      region: 'East Bay',
+      active: true,
+    };
+    const reloaded = await repo.ensureUserProfile({ displayName: 'Attempted Override' });
+    expect(reloaded.role).toBe(UserRole.RESPONDER);
+    expect(reloaded.department).toBe('Medical Team');
+    expect(setDocMock).not.toHaveBeenCalled();
   });
 
   it('Task 2: Full end-to-end 10-step Incident Lifecycle (Dispatch -> Double-Dispatch Reject -> En Route -> Resolve + Team Release -> Authority Closure Verification)', async () => {

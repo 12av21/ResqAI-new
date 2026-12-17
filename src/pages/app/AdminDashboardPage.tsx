@@ -3,12 +3,15 @@ import {
   Activity,
   AlertTriangle,
   Building2,
+  Check,
   ClipboardList,
+  Copy,
   Plus,
   Save,
   Shield,
   Sliders,
   Truck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell';
@@ -41,6 +44,7 @@ export const AdminDashboardPage: React.FC = () => {
     systemSettings,
     offlineQueue,
     updateAdminUserRbac,
+    adminCreateUser,
     upsertRescueTeam,
     upsertFacility,
     saveSystemSettingsConfig,
@@ -57,6 +61,22 @@ export const AdminDashboardPage: React.FC = () => {
     nextRole: UserRole;
     nextActive: boolean;
   } | null>(null);
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState<UserRole>(UserRole.RESPONDER);
+  const [newUserDept, setNewUserDept] = useState('');
+  const [newUserRegion, setNewUserRegion] = useState('');
+  const [newUserPhone, setNewUserPhone] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [createUserBusy, setCreateUserBusy] = useState(false);
+  const [createUserError, setCreateUserError] = useState<string | null>(null);
+  const [createdSetupResult, setCreatedSetupResult] = useState<{
+    email: string;
+    role: UserRole;
+    passwordSetupLink?: string;
+  } | null>(null);
+  const [copiedSetupLink, setCopiedSetupLink] = useState(false);
   const [incidentSearch, setIncidentSearch] = useState('');
   const [incidentStatusFilter, setIncidentStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
 
@@ -167,6 +187,40 @@ export const AdminDashboardPage: React.FC = () => {
       autoDuplicateCheck: autoDup,
       maintenanceMode: maintMode,
     });
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateUserError(null);
+    setCreatedSetupResult(null);
+    setCopiedSetupLink(false);
+    setCreateUserBusy(true);
+    try {
+      const result = await adminCreateUser({
+        displayName: newUserName.trim(),
+        email: newUserEmail.trim(),
+        role: newUserRole,
+        department: newUserDept.trim() || undefined,
+        region: newUserRegion.trim() || undefined,
+        phone: newUserPhone.trim() || undefined,
+        password: newUserPassword || undefined,
+      });
+      setCreatedSetupResult({
+        email: result.user.email,
+        role: result.user.role,
+        passwordSetupLink: result.passwordSetupLink,
+      });
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserDept('');
+      setNewUserRegion('');
+      setNewUserPhone('');
+      setNewUserPassword('');
+    } catch (err) {
+      setCreateUserError(err instanceof Error ? err.message : 'Unable to provision account.');
+    } finally {
+      setCreateUserBusy(false);
+    }
   };
 
   const handleAddTeam = async (e: React.FormEvent) => {
@@ -311,10 +365,149 @@ export const AdminDashboardPage: React.FC = () => {
                   Role-Based Access Control Directory ({filteredUsers.length} / {allUsers.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Assign Citizen, Responder, Authority, or Admin roles. Last-active-Admin protection is enforced.
+                  Provision Citizen, Responder, or Authority accounts and manage active RBAC permissions. Last-active-Admin protection is enforced.
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateUser((prev) => !prev);
+                  setCreateUserError(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0A223C] text-white text-xs font-semibold hover:bg-[#102E52] cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {showCreateUser ? 'Close Provisioning' : 'Provision Account'}
+              </button>
             </div>
+
+            {showCreateUser && (
+              <form
+                onSubmit={(e) => void handleCreateUser(e)}
+                className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#0A223C]">
+                    Provision New Account via Server Admin SDK
+                  </p>
+                  <span className="text-[11px] text-slate-500">
+                    Responder &amp; Authority accounts require Department &amp; Region
+                  </span>
+                </div>
+
+                {createUserError && (
+                  <div className="p-2.5 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318]">
+                    {createUserError}
+                  </div>
+                )}
+
+                {createdSetupResult && (
+                  <div className="p-3 rounded-lg bg-[#ECFDF3] border border-[#ABEFC6] text-xs text-[#067647] space-y-2">
+                    <p className="font-semibold">
+                      Provisioned {createdSetupResult.role} account for {createdSetupResult.email}.
+                    </p>
+                    {createdSetupResult.passwordSetupLink ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] break-all bg-white/80 px-2 py-1 rounded border border-[#ABEFC6]">
+                          {createdSetupResult.passwordSetupLink}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(createdSetupResult.passwordSetupLink || '');
+                            setCopiedSetupLink(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#067647] text-white font-semibold cursor-pointer"
+                        >
+                          {copiedSetupLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          {copiedSetupLink ? 'Copied' : 'Copy Setup Link'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p>Temporary password configured; user can sign in immediately.</p>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={80}
+                    value={newUserName}
+                    onChange={(e) => setNewUserName(e.target.value)}
+                    placeholder="Full Name *"
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={newUserEmail}
+                    onChange={(e) => setNewUserEmail(e.target.value)}
+                    placeholder="Email Address *"
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <select
+                    value={newUserRole}
+                    onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                  >
+                    <option value={UserRole.RESPONDER}>Responder</option>
+                    <option value={UserRole.AUTHORITY}>Authority</option>
+                    <option value={UserRole.CITIZEN}>Citizen</option>
+                  </select>
+                  <input
+                    type="text"
+                    required={newUserRole === UserRole.RESPONDER || newUserRole === UserRole.AUTHORITY}
+                    value={newUserDept}
+                    onChange={(e) => setNewUserDept(e.target.value)}
+                    placeholder={
+                      newUserRole === UserRole.CITIZEN
+                        ? 'Department (optional)'
+                        : 'Department * (e.g. SwiftWater Unit)'
+                    }
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <input
+                    type="text"
+                    required={newUserRole === UserRole.RESPONDER || newUserRole === UserRole.AUTHORITY}
+                    value={newUserRegion}
+                    onChange={(e) => setNewUserRegion(e.target.value)}
+                    placeholder={
+                      newUserRole === UserRole.CITIZEN
+                        ? 'Region (optional)'
+                        : 'Region * (e.g. District 4 North)'
+                    }
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <input
+                    type="tel"
+                    value={newUserPhone}
+                    onChange={(e) => setNewUserPhone(e.target.value)}
+                    placeholder="Phone (optional)"
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <input
+                    type="password"
+                    minLength={8}
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="Temp password (leave blank for invite link)"
+                    className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={createUserBusy}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D92D20] text-white text-xs font-semibold hover:bg-[#B42318] disabled:opacity-60 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    {createUserBusy ? 'Provisioning...' : 'Create Account'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="search"
@@ -379,6 +572,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <tr>
                   <th className="px-4 py-3">User</th>
                   <th className="px-4 py-3">Email</th>
+                  <th className="px-4 py-3">Unit / Region</th>
                   <th className="px-4 py-3">Role</th>
                   <th className="px-4 py-3">Status</th>
                 </tr>
@@ -400,6 +594,16 @@ export const AdminDashboardPage: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3 text-slate-600">{u.email}</td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {u.department || u.region ? (
+                          <span>
+                            {u.department || '—'}
+                            {u.region ? ` · ${u.region}` : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
                         <select
                           disabled={locked}
