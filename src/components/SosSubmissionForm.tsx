@@ -13,7 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { useResQ, type SosSubmissionOutcome } from '../context/ResQContext';
-import { compressImageFile } from '../lib/imageUtils';
+import {
+  compressImageFile,
+  MAX_COMPRESSED_BASE64_LENGTH,
+  validateImageUpload,
+} from '../lib/imageUtils';
 import { offlineSafetyGuide, streamEmergencyGuidance } from '../lib/resqAiClient';
 import { DISASTER_CATEGORY_LABELS, DisasterCategory } from '../types/domain';
 
@@ -90,9 +94,16 @@ export const SosSubmissionForm: React.FC<{
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const validationError = validateImageUpload(file);
+    if (validationError) {
+      setErrorMsg(validationError);
+      e.target.value = '';
+      return;
+    }
     const compressed = await compressImageFile(file, 640, 0.72);
-    if (!compressed || compressed.base64.length > 295_000) {
+    if (!compressed || compressed.base64.length > MAX_COMPRESSED_BASE64_LENGTH) {
       setErrorMsg('Photo could not be compressed under 300 KB limit.');
+      e.target.value = '';
       return;
     }
     setEvidenceBase64(compressed.base64);
@@ -533,7 +544,7 @@ export const SosSubmissionForm: React.FC<{
               {evidenceLabel ? 'Change Photo' : 'Attach Scene Photo'}
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 onChange={(e) => void handlePhotoUpload(e)}
                 className="hidden"
               />

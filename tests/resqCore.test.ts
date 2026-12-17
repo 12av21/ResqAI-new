@@ -13,6 +13,7 @@ import {
   rankRescueTeams,
   recommendEvacuationRoutes,
 } from '../src/lib/geoUtils';
+import { MAX_RAW_IMAGE_BYTES, validateImageUpload } from '../src/lib/imageUtils';
 import {
   analyzeIncidentWithAi,
   compareMissingPersonWithAi,
@@ -263,5 +264,18 @@ describe('Firestore Security Rules Structural Verification', () => {
     expect(rulesText).toContain("allow update, delete: if false;");
     expect(rulesText).toContain("incoming().status == 'SUBMITTED'");
     expect(rulesText).toContain("incoming().verifiedByAuthority == false");
+  });
+});
+
+describe('Image Upload Validation', () => {
+  it('accepts valid JPEG/PNG/WebP uploads within size bounds and rejects unsafe or oversized files', () => {
+    expect(validateImageUpload({ type: 'image/jpeg', size: 250_000 })).toBeNull();
+    expect(validateImageUpload({ type: 'image/png', size: 512_000 })).toBeNull();
+    expect(validateImageUpload({ type: 'image/webp', size: 120_000 })).toBeNull();
+
+    expect(validateImageUpload({ type: 'image/svg+xml', size: 1024 })).toContain('Unsupported image format');
+    expect(validateImageUpload({ type: 'text/html', size: 500 })).toContain('Unsupported image format');
+    expect(validateImageUpload({ type: 'image/jpeg', size: 0 })).toContain('empty');
+    expect(validateImageUpload({ type: 'image/jpeg', size: MAX_RAW_IMAGE_BYTES + 1 })).toContain('10 MB');
   });
 });

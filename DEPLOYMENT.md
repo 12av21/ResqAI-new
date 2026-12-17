@@ -2,7 +2,7 @@
 
 ## 1. Prerequisites
 
-- Node.js 20+ (Node 22 configured in `render.yaml`) and npm (`package-lock.json` committed for `npm ci`)
+- Node.js 20+ (Node 24 configured in `render.yaml`) and npm (`package-lock.json` committed for `npm ci`)
 - Firebase project `gen-lang-client-0158654713` with Firestore database `ai-studio-resqainew-d2ba1536-69e1-4110-bd04-6e3190a02c1f`
 - Firebase Authentication providers enabled in Firebase Console: **Google** and **Email/Password**
 - Optional: `GEMINI_API_KEY` for live Gemini incident triage, risk prediction, streaming guidance, and missing-person comparison

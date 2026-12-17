@@ -16,8 +16,16 @@ const firebaseConfig = fs.existsSync(firebaseConfigPath)
   ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'))
   : { projectId: '' };
 
+const envProjectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
+const configProjectId =
+  typeof firebaseConfig.projectId === 'string' ? firebaseConfig.projectId.trim() : '';
 const FIREBASE_PROJECT_ID: string =
-  process.env.FIREBASE_PROJECT_ID?.trim() || firebaseConfig.projectId || '';
+  configProjectId &&
+  envProjectId &&
+  envProjectId !== configProjectId &&
+  !process.env.VITE_FIREBASE_PROJECT_ID?.trim()
+    ? configProjectId
+    : envProjectId || configProjectId || '';
 const FIREBASE_DATABASE_ID: string =
   process.env.FIREBASE_DATABASE_ID?.trim() || firebaseConfig.firestoreDatabaseId || '';
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
@@ -432,6 +440,44 @@ export interface CreateAppOptions {
   adminProvisioningEnabled?: boolean;
   includeViteOrStatic?: boolean;
   rateLimitOverride?: number;
+  allowedOrigins?: string[];
+}
+
+function normalizeOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+export function isAllowedCorsOrigin(
+  origin: string,
+  req: Request,
+  extraAllowedOrigins: string[] = []
+): boolean {
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return false;
+
+  const host = req.get('host')?.trim().toLowerCase();
+  if (host) {
+    const proto = (req.protocol || 'http').toLowerCase();
+    if (normalized === `${proto}://${host}` || normalized === `https://${host}` || normalized === `http://${host}`) {
+      return true;
+    }
+  }
+
+  const allowedSet = new Set<string>([
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  if (process.env.RENDER_EXTERNAL_URL?.trim()) {
+    allowedSet.add(normalizeOrigin(process.env.RENDER_EXTERNAL_URL));
+  }
+  for (const raw of (process.env.ALLOWED_ORIGINS || '').split(',')) {
+    if (raw.trim()) allowedSet.add(normalizeOrigin(raw));
+  }
+  for (const raw of extraAllowedOrigins) {
+    if (raw.trim()) allowedSet.add(normalizeOrigin(raw));
+  }
+
+  return allowedSet.has(normalized);
 }
 
 function isAdminIamError(err: unknown): boolean {
@@ -451,6 +497,7 @@ function isAdminIamError(err: unknown): boolean {
 export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
   const verifyToken = options.verifyToken ?? verifyFirebaseIdToken;
   const includeViteOrStatic = options.includeViteOrStatic ?? true;
+  const extraAllowedOrigins = options.allowedOrigins ?? [];
   const app = express();
   app.set('trust proxy', 1);
 
@@ -461,6 +508,29 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-XSS-Protection', '0');
     res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    next();
+  });
+
+  // Restricted CORS policy for /api/* (never wildcard '*')
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Vary', 'Origin');
+    const originHeader = req.headers.origin;
+    if (!originHeader) {
+      next();
+      return;
+    }
+    if (!isAllowedCorsOrigin(originHeader, req, extraAllowedOrigins)) {
+      res.status(403).json({ error: 'Origin not allowed by CORS policy' });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', originHeader);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   });
 

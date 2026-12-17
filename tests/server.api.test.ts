@@ -386,4 +386,30 @@ describe('ResQAI Express Backend API & Security', () => {
     expect(disabledRes.status).toBe(503);
     expect(disabledRes.body.code).toBe('FIREBASE_ADMIN_NOT_CONFIGURED');
   });
+
+  it('enforces restricted CORS policy on /api/* without wildcard origin', async () => {
+    const app = await createApp({
+      includeViteOrStatic: false,
+      allowedOrigins: ['https://resqai-web.onrender.com'],
+    });
+
+    const allowed = await request(app)
+      .get('/api/health')
+      .set('Origin', 'https://resqai-web.onrender.com');
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe('https://resqai-web.onrender.com');
+    expect(allowed.headers['access-control-allow-origin']).not.toBe('*');
+
+    const preflight = await request(app)
+      .options('/api/admin/users')
+      .set('Origin', 'https://resqai-web.onrender.com');
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe('https://resqai-web.onrender.com');
+
+    const blocked = await request(app)
+      .get('/api/health')
+      .set('Origin', 'https://evil.example');
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers['access-control-allow-origin']).toBeUndefined();
+  });
 });

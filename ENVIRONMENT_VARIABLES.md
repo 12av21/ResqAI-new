@@ -41,3 +41,4 @@ Used strictly on the Express backend (`server.ts`) for `POST /api/admin/users`. 
 | `NODE_ENV` | Production (`render.yaml` / `npm start`) | `development` | Enables static serving from `dist/` and SPA fallback in `server.ts`. |
 | `FIREBASE_PROJECT_ID` | Recommended | `firebase-applet-config.json` | Expected Firebase project ID enforced against Admin credentials (`gen-lang-client-0158654713`). |
 | `FIREBASE_DATABASE_ID` | Recommended | `firebase-applet-config.json` | Target Firestore named database ID (`ai-studio-resqainew-d2ba1536-69e1-4110-bd04-6e3190a02c1f`). |
+| `ALLOWED_ORIGINS` | Optional | Same-origin + `RENDER_EXTERNAL_URL` | Comma-separated list of additional allowed browser CORS origins for `/api/*`. Cross-origin requests from unlisted origins are rejected with `403`. |

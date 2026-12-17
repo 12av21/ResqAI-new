@@ -13,7 +13,12 @@ import { AppShell } from '../../components/AppShell';
 import { formatTimestamp, MissingStatusLabel } from '../../components/StatusChips';
 import { useResQ } from '../../context/ResQContext';
 import { formatDistance, haversineKm } from '../../lib/geoUtils';
-import { base64ToDataUrl, compressImageFile } from '../../lib/imageUtils';
+import {
+  base64ToDataUrl,
+  compressImageFile,
+  MAX_COMPRESSED_BASE64_LENGTH,
+  validateImageUpload,
+} from '../../lib/imageUtils';
 import { MissingStatus, UserRole } from '../../types/domain';
 
 export const MissingPersonsPage: React.FC = () => {
@@ -42,12 +47,14 @@ export const MissingPersonsPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [photoBase64, setPhotoBase64] = useState<string | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
 
   // Candidate comparison state per record
   const [matchTargetId, setMatchTargetId] = useState<string | null>(null);
   const [candidateNotes, setCandidateNotes] = useState('');
   const [candidateBase64, setCandidateBase64] = useState<string | null>(null);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
   const [matchBusy, setMatchBusy] = useState(false);
   const [verifyNotes, setVerifyNotes] = useState<Record<string, string>>({});
 
@@ -72,8 +79,18 @@ export const MissingPersonsPage: React.FC = () => {
     target: 'reference' | 'candidate'
   ) => {
     if (!file) return;
+    const setTargetError = target === 'reference' ? setPhotoError : setCandidateError;
+    const validationError = validateImageUpload(file);
+    if (validationError) {
+      setTargetError(validationError);
+      return;
+    }
     const compressed = await compressImageFile(file, 512, 0.72);
-    if (!compressed) return;
+    if (!compressed || compressed.base64.length > MAX_COMPRESSED_BASE64_LENGTH) {
+      setTargetError('Photo could not be compressed under the 300 KB limit.');
+      return;
+    }
+    setTargetError(null);
     if (target === 'reference') {
       setPhotoBase64(compressed.base64);
       setPhotoPreview(compressed.dataUrl);
@@ -226,12 +243,20 @@ export const MissingPersonsPage: React.FC = () => {
               <span>{photoBase64 ? 'Reference photo compressed & attached' : 'Upload Reference Photo (Optional)'}</span>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="hidden"
-                onChange={(e) => void handlePhotoUpload(e.target.files?.[0], 'reference')}
+                onChange={(e) => {
+                  void handlePhotoUpload(e.target.files?.[0], 'reference');
+                  e.target.value = '';
+                }}
               />
             </label>
           </div>
+          {photoError && (
+            <p className="text-xs font-medium text-[#B42318] bg-[#FEF3F2] border border-[#FECDCA] rounded-lg px-3 py-2">
+              {photoError}
+            </p>
+          )}
           {photoPreview && (
             <img
               src={photoPreview}
@@ -405,9 +430,12 @@ export const MissingPersonsPage: React.FC = () => {
                         <span>{candidateBase64 ? 'Candidate photo attached' : 'Attach Candidate Photo'}</span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp"
                           className="hidden"
-                          onChange={(e) => void handlePhotoUpload(e.target.files?.[0], 'candidate')}
+                          onChange={(e) => {
+                            void handlePhotoUpload(e.target.files?.[0], 'candidate');
+                            e.target.value = '';
+                          }}
                         />
                       </label>
                       <button
@@ -419,6 +447,11 @@ export const MissingPersonsPage: React.FC = () => {
                         {matchBusy ? 'Evaluating...' : 'Analyze Candidate'}
                       </button>
                     </div>
+                    {candidateError && (
+                      <p className="text-[11px] font-medium text-[#B42318] bg-[#FEF3F2] border border-[#FECDCA] rounded-lg px-2.5 py-1.5">
+                        {candidateError}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

@@ -1,8 +1,29 @@
+export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const MAX_RAW_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_COMPRESSED_BASE64_LENGTH = 295_000;
+
+export function validateImageUpload(file: Pick<File, 'type' | 'size'>): string | null {
+  const mime = (file.type || '').toLowerCase().trim();
+  if (!ALLOWED_IMAGE_MIME_TYPES.includes(mime as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
+    return 'Unsupported image format. Please upload a JPEG, PNG, or WebP photo.';
+  }
+  if (typeof file.size !== 'number' || file.size <= 0) {
+    return 'Selected image file is empty.';
+  }
+  if (file.size > MAX_RAW_IMAGE_BYTES) {
+    return 'Photo exceeds the 10 MB pre-compression upload limit.';
+  }
+  return null;
+}
+
 export async function compressImageFile(
   file: File,
   maxDimension = 640,
   quality = 0.72
 ): Promise<{ dataUrl: string; base64: string } | null> {
+  if (validateImageUpload(file) !== null) {
+    return null;
+  }
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
